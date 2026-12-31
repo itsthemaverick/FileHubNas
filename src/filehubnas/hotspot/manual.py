@@ -54,9 +54,17 @@ _PROFILE_SECTIONS = ("Security settings", "Sicherheitseinstellungen")
 class ManualBackend:
     id = BACKEND_ID
 
-    def __init__(self, *, require_known_password: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        require_known_password: bool = True,
+        observe_wait: float = 0.0,
+        start_wait: float = 6.0,
+    ) -> None:
         self._cached_password = ""
         self.require_known_password = require_known_password
+        self._observe_wait = observe_wait
+        self._start_wait = start_wait
         self._lease: Lease | None = None
         self._state = State.STOPPED
         self._message = ""
@@ -89,12 +97,24 @@ class ManualBackend:
 
         Order of evidence: a hosted network we did not start → a running tethering manager →
         any access-point-looking interface with a private address.
+
+        Does not poll — see :meth:`start` for the waiting variant.
         """
+        return self._observe(timeout=self._observe_wait)
+
+    def _observe(self, *, timeout: float) -> Lease | None:
         ssid = self._hosted_network_ssid()
         password = ""
         if not ssid:
             ssid = self._tethering_ssid()
-        detection = detect_with_retry(Hints(since=0.0), timeout=2.5)
+        if ssid:
+            # Windows has advertised a network; only the interface may still be arriving, so waiting
+            # is worth the latency. With no SSID there is nothing to wait *for* — a manual hotspot
+            # that has not been switched on will not appear because we polled harder — and blocking
+            # the manager's fallback chain on it costs the user six seconds of nothing.
+            detection = detect_with_retry(Hints(since=0.0), timeout=timeout)
+        else:
+            detection = detect_with_retry(Hints(since=0.0), timeout=0.0)
         if not ssid and detection is None:
             return None
         if ssid:
@@ -206,7 +226,9 @@ class ManualBackend:
     def start(self, config: Config, *, allow_existing: bool = True) -> Lease:
         self._state = State.PROBING
         self._message = "Looking for a hotspot you started in Windows Settings…"
-        lease = self.observe()
+        # Waiting here *is* right, unlike observe(): the user may have flipped the Settings switch a
+        # second ago and Windows has not published the adapter yet.
+        lease = self._observe(timeout=self._start_wait)
         if lease is None:
             self._state = State.ERROR
             raise HotspotError(

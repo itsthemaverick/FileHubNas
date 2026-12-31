@@ -257,14 +257,18 @@ def detect_with_retry(
     Windows is genuinely slow to publish the virtual adapter after ``StartTetheringOperation``,
     especially on the Wi-Fi Direct path, so a single look is not enough.
     """
-    deadline = time.monotonic() + max(0.5, timeout)
+    # ``timeout=0`` means "look exactly once", which is what a read-only observe wants; a hidden
+    # 0.5s floor there would tax every GUI refresh. The loop always runs at least one pass.
+    deadline = time.monotonic() + (12.0 if timeout < 0 else timeout)
     attempts = 0
     last: list[Detection] = []
-    while time.monotonic() < deadline:
+    while True:
         attempts += 1
         best, last = detect(hints, port=port)
         if best:
             return best
+        if time.monotonic() + interval >= deadline:
+            break
         time.sleep(interval)
     log.info(
         "no hotspot address after %s attempts; candidates seen: %s",

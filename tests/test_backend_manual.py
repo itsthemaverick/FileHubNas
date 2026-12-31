@@ -196,3 +196,73 @@ class TestOwnership:
         clients = backend.clients()
         assert {c.ipv4 for c in clients} == {"192.168.137.50", "192.168.137.51"}
         assert all(c.source.value == "arp" for c in clients)
+
+
+class TestWaitPolicy:
+    """observe() must not poll; start() must. Getting this backwards costs either latency or hits."""
+
+    def test_observe_is_a_single_pass(self, hotspot_running, monkeypatch):
+        calls = []
+
+        def spy(hints, *, timeout=12.0, interval=0.4, port=None):
+            calls.append(timeout)
+            from filehubnas.hotspot import ipdetect
+
+            return ipdetect.detect_with_retry(hints, timeout=timeout, interval=interval, port=port)
+
+        monkeypatch.setattr("filehubnas.hotspot.manual.detect_with_retry", spy)
+        backend = ManualBackend()
+        started = __import__("time").monotonic()
+        backend.observe()
+        assert calls == [0.0], calls
+        assert __import__("time").monotonic() - started < 1.0
+
+    def test_start_still_waits_for_the_adapter_to_arrive(self, hotspot_running, monkeypatch, config):
+        from filehubnas.hotspot import winrt_imports as wr
+
+        calls = []
+        monkeypatch.setattr(
+            "filehubnas.hotspot.manual.detect_with_retry",
+            lambda hints, *, timeout=12.0, interval=0.4, port=None: calls.append(timeout)
+            or __import__("filehubnas.hotspot.ipdetect", fromlist=["x"]).detect_with_retry(
+                hints, timeout=min(timeout, 0.6), interval=interval, port=port
+            ),
+        )
+
+        ns = wr.get_namespace()
+        profile = ns.ConnectionProfile.get_connection_profiles_async().get()[0]
+        manager = ns.NetworkOperatorTetheringManager.create_from_connection_profile(profile)
+        manager.access_point_configuration.ssid = "GuestHotspot"
+        manager.access_point_configuration.password = "ABCDEFGHIJKLMNOP"
+
+        backend = ManualBackend()
+        backend.start(config)
+        assert calls and calls[0] == backend._start_wait > 0, (
+            "start() must give Windows time to publish the interface"
+        )
+        assert wr  # referenced so the fake stays installed for the read-back
+
+    def test_no_hotspot_at_all_does_not_burn_the_wait(self, windows_env, runner, monkeypatch, config):
+        """Nothing is switched on → fail fast; the manager still has other backends to try."""
+        from fakes.commandrunner import HOSTED_NETWORK_NOT_STARTED
+        from filehubnas.hotspot import winrt_imports as wr
+
+        ns = wr.get_namespace()
+        for profile in ns.ConnectionProfile.get_connection_profiles_async().get():
+            ns.NetworkOperatorTetheringManager.create_from_connection_profile(
+                profile
+            ).access_point_configuration.ssid = ""
+        runner.add("netsh wlan show hostednetwork", stdout=HOSTED_NETWORK_NOT_STARTED)
+        calls = []
+        monkeypatch.setattr(
+            "filehubnas.hotspot.manual.detect_with_retry",
+            lambda hints, *, timeout=12.0, interval=0.4, port=None: calls.append(timeout)
+            or __import__("filehubnas.hotspot.ipdetect", fromlist=["x"]).detect_with_retry(
+                hints, timeout=min(timeout, 0.2), interval=interval, port=port
+            ),
+        )
+        started = __import__("time").monotonic()
+        with pytest.raises(HotspotError):
+            ManualBackend().start(config)
+        assert calls == [0.0], calls
+        assert __import__("time").monotonic() - started < 1.5

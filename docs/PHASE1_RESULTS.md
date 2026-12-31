@@ -1,11 +1,12 @@
 # Phase 1 results — hotspot subsystem
 
-**Status: automated gate PASSED (198 tests, Linux). Live gate PENDING — needs your laptop.**
+**Status: automated gate PASSED (233 tests in ~9s, Linux). Live gate PENDING — needs your laptop.**
 
 ```
-python3 -m pytest tests/ -q                 # 198 passed
+python3 -m pytest tests/ -q                 # 233 passed in ~9s
 python3 -m ruff check src tests scripts     # All checks passed!
-python3 scripts/phase1_hotspot_poc.py --doctor      # capability report
+python3 -m filehubnas.cli --smoke           # exit 0: imports/QR/secrets all work
+python3 scripts/phase1_hotspot_poc.py --doctor      # capability report (rc 3 here = no radio)
 python3 scripts/phase1_hotspot_poc.py --simulated   # 6 scripted scenarios, 0 mismatches
 python3 scripts/phase1_hotspot_poc.py --backends    # 8 cases through the production classes
 ```
@@ -28,12 +29,15 @@ python3 scripts/phase1_hotspot_poc.py --backends    # 8 cases through the produc
 | `hotspot/fake.py` | simulated radio environment for the offline tier |
 | `net/subprocessutil.py` | argv-only command runner, OEM codepage decoding, `is_elevated` |
 | `qr/payload.py` | `WIFI:` + URL payloads, ASCII + PNG rendering |
+| `config.py` | persisted preferences + first-run passphrase/PIN generation (PINs never stored) |
+| `cli.py` | `--doctor/--json/--smoke/--headless --run-seconds`, stable exit codes 0/2/3/4/5 |
+| `logging_setup.py` | rotating file log + ring buffer for the GUI + a console handler that survives a closed stderr |
 | `scripts/phase1_hotspot_poc.py` | the one command you run on the laptop |
 | `tests/fakes/winrt/` | a fake projection mirroring the real API shape and failure modes |
 
 ## Verification tiers and what each proves
 
-**[S] Simulated — 198 automated tests, all green here.** Not mocks of the code under test: the fake
+**[S] Simulated — 233 automated tests, all green here.** Not mocks of the code under test: the fake
 `winrt` package sits at the same import path, so `TetheringBackend` runs its real state machine,
 its error translation and the real `ipdetect` scoring against it. Coverage highlights:
 
@@ -74,6 +78,18 @@ These were caught by the tests/linter rather than by a user, which is the argume
    projection; `enum_label()` resolves all three so an error never degrades to "status 4".
 6. A global find-replace had made the registry key reader return the SSID as the password — found
    by `ruff F821`, which is why the lint pass is part of the gate rather than optional.
+7. `logging.StreamHandler(sys.stderr)` freezes the stream: once the harness (or a `--noconsole`
+   build) closes or replaces it, every later record prints "--- Logging error ---". Now a
+   `ConsoleHandler` that looks `sys.stderr` up per record and drops writes that fail.
+8. `ManualBackend.observe()` polled for 2.5s on a read-only look at an existing hotspot, taxing
+   every manager test. It now takes a single pass, and waits only in `start()` **and only when
+   Windows has actually advertised an SSID** — waiting for a switch nobody flipped is pure latency.
+   Suite time: 82s → 9s.
+9. `detect_with_retry(timeout=0)` silently meant "wait 0.5s" because of a `max()` floor; the floor
+   is gone and `0` now means one pass, which is what the read-only callers need.
+10. `get_default_async()` answering `None` was being read as "radio off". A missing Wi-Fi Direct
+    *capability* is a different diagnosis from a missing radio, and the two now stay separate —
+    otherwise a driver-blocked card gets told to go check its airplane mode.
 
 ## Design decision worth flagging
 
