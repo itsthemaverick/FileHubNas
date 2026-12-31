@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Build output — deliberately NOT committed (see ARCHITECTURE.md §8)
+build/
+dist/
+Output/
+*.manifest.tmp
+
+# Runtime state that must never be shipped or diffed
+*.db
+*.db-wal
+*.db-shm
+*.log
+settings.json
+qr/*.png
+
+# Windows/IDE noise
+Thumbs.db
+desktop.ini
+.vs/
+.idea/
+.arena/

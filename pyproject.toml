@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "filehubnas"
+version = "0.1.0"
+description = "Share a folder from a Windows laptop over its own Wi-Fi hotspot, with no internet."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "PyQt5>=5.15.9",
+    "Flask>=3.0",
+    "waitress>=3.0",
+    "qrcode>=7.4",
+    "Pillow>=10.2",
+]
+
+[project.optional-dependencies]
+# Windows-only: the Wi-Fi Direct / tethering projection. Kept optional so the test
+# suite and the --doctor CLI also run on Linux/macOS development boxes.
+windows = [
+    "winrt-Windows.Foundation>=3.1",
+    "winrt-Windows.Foundation.Collections>=3.1",
+    "winrt-Windows.Networking>=3.1",
+    "winrt-Windows.Networking.Connectivity>=3.1",
+    "winrt-Windows.Networking.NetworkOperators>=3.1",
+    "winrt-Windows.Devices.WiFi>=3.1",
+    "winrt-Windows.Devices.Enumeration>=3.1",
+]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+
+[project.scripts]
+filehubnas = "filehubnas.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "live: requires real Windows + a Wi-Fi radio (deselected by default)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET"]
+ignore = [
+    "E501",    # long lines are handled by the writer, not the linter
+    "RET504",
+    # ``str, Enum`` (not StrEnum) is deliberate: every WinRT/netsh/JSON boundary below compares the
+    # .value string explicitly, and StrEnum would silently change str(member) in log output.
+    "UP042",
+    # A log handler and a WinRT detach must never raise; ``suppress()`` reads worse here.
+    "SIM105",
+]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = false
+ignore_missing_imports = true
