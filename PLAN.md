@@ -6,6 +6,12 @@ recorded in `docs/PHASE<N>_RESULTS.md`. Tiers: `[S]` simulated (fake winrt), `[R
 (replayed real command output), `[L]` live (needs hardware).
 
 ## Phase 1 — Hotspot proof of concept
+> **Automated gate: PASSED** — 233 tests, ruff clean, `--simulated`/`--backends` both green
+> (commits `addba12`, `809f24d`). Evidence: `docs/PHASE1_RESULTS.md`.
+> **Live gate: PENDING** — needs the Windows laptop + Android + iPhone; the checklist to run is in
+> `docs/PHASE1_RESULTS.md`. Do not start Phase 2's `[L]` work until Phase 1's is recorded.
+
+The `[S]`/`[R]`/`[L]` tags below mark **how each item is verified**, not whether it is finished.
 - [S] `hotspot/contracts.py`: enums, dataclasses, `HotspotBackend` protocol, error taxonomy
 - [S] `tethering.py`: `NetworkOperatorTetheringManager` — capability probe, config write,
       start/stop, progress + failure status → message translation, client list
@@ -24,6 +30,9 @@ recorded in `docs/PHASE<N>_RESULTS.md`. Tiers: `[S]` simulated (fake winrt), `[R
       prints the detected serving IP with no hardcoding; kill-switch and auto-stop work
 
 ## Phase 2 — Server, auth, file operations
+> Not started. Phase 1's `[S]`/`[R]` tier is green; the `[L]` tier is the only blocker.
+> Already scaffolded from Phase 1: `config.py` (settings + secret generation), `cli.py`
+> (`--headless --run-seconds`, stable exit codes), `net/subprocessutil.py`, `logging_setup.py`.
 - [S] `server/fs.py` jail + traversal/reparse fuzz suite
 - [S] browse · upload · download · rename · move · delete→trash · mkdir · search
 - [S] resumable chunked uploads with per-part SHA-256 + assembly
