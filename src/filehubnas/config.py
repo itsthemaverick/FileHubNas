@@ -26,13 +26,14 @@ from typing import Any
 
 from . import paths
 from .appinfo import DEFAULT_PORT, DEFAULT_SSID_PREFIX
-from .hotspot.contracts import _PASSWORD_ALPHABET, Band, Config
+from .hotspot.contracts import PASSWORD_ALPHABET, PASSWORD_LENGTH, Band, Config
 
 log = logging.getLogger("filehubnas.config")
 _LOCK = threading.RLock()
 
-#: Alphabet without I/O/0/1 so a passphrase can be read aloud or typed from a screen.
-PASSPHRASE_LENGTH = 16
+#: Kept as an alias so callers read ``config.PASSPHRASE_LENGTH`` without needing the hotspot
+#: module's vocabulary; the value and the alphabet rationale live in contracts.py.
+PASSPHRASE_LENGTH = PASSWORD_LENGTH
 PIN_LENGTH = 6
 
 DEFAULTS: dict[str, Any] = {
@@ -172,7 +173,10 @@ def _migrate(raw: dict[str, Any]) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- first-run secrets
 def generate_passphrase(length: int = PASSPHRASE_LENGTH) -> str:
-    return "".join(secrets.choice(_PASSWORD_ALPHABET) for _ in range(length))
+    """WPA2-PSK key. ``secrets`` is not optional: ``random`` is seeded from timing and guessable."""
+    if not 8 <= length <= 63:
+        raise ValueError("WPA2 passphrases must be 8-63 characters")
+    return "".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(length))
 
 
 def generate_pin(length: int = PIN_LENGTH) -> str:

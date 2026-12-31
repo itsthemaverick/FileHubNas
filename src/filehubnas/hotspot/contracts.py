@@ -119,7 +119,15 @@ class ClientSource(str, enum.Enum):
 
 # --------------------------------------------------------------------------- config
 _SAFE_SSID = re.compile(r"[^\x20-\x7e]|[\"]")
-_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # Crockford-ish: no I,O,0,1
+#: WPA2 passphrase alphabet. Derived from Crockford base32 (which omits I, L, O, U so a
+#: human reader cannot confuse them) with the two ambiguous digits ``0``/``1`` also removed.
+#: Strict Crockford resolves O→0 and I/L→1 while *parsing*; a WPA2 prompt does not forgive a
+#: mistyped character, so the exclusion has to happen when the key is generated instead.
+PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+#: WPA2-PSK needs 8-63 chars from this alphabet. 20 chars = ~101 bits, long enough that the
+#: weakness of the 4-way handshake offline attack is not a practical concern on a personal AP,
+#: and short enough to type from a screen.
+PASSWORD_LENGTH = 20
 
 
 def sanitize_ssid(ssid: str, *, fallback: str = "FileHubNAS") -> str:
