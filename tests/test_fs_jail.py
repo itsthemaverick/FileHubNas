@@ -357,11 +357,45 @@ class TestMutations:
         with pytest.raises(Conflict):
             Jail(share).move(VirtualPath("/docs"), VirtualPath("/docs/deep"))
 
-    def test_move_renumbers_instead_of_overwriting(self, share):
+    def test_moving_a_file_into_its_own_folder_is_a_no_op(self, share):
+        """This asserted ``a (3).jpg`` before, i.e. it encoded a bug.
+
+        Dragging a file onto the folder it is already in is the most common accidental "move" there is;
+        renumbering it made a second copy beside the original and looked like the app had duplicated
+        the user's photo. A no-op is the only answer that cannot lose or multiply anything.
+        """
         jail = Jail(share)
         (share / "photos" / "a (2).jpg").write_text("taken", encoding="utf-8")
+        before = sorted(path.name for path in (share / "photos").iterdir())
         entry = jail.move(VirtualPath("/photos/a.jpg"), VirtualPath("/photos"))
-        assert entry.name == "a (3).jpg"
+        assert entry.name == "a.jpg"
+        assert sorted(path.name for path in (share / "photos").iterdir()) == before
+
+    def test_a_move_onto_a_different_file_of_the_same_name_renumbers(self, share):
+        """The renumbering behaviour is still wanted -- for a genuine collision between two files."""
+        jail = Jail(share)
+        (share / "photos" / "a.jpg").write_text("target", encoding="utf-8")
+        (share / "docs" / "a.jpg").write_text("incoming", encoding="utf-8")
+        entry = jail.move(VirtualPath("/docs/a.jpg"), VirtualPath("/photos"))
+        assert entry.name == "a (2).jpg"
+        assert (share / "photos" / "a.jpg").read_text(encoding="utf-8") == "target"
+        assert (share / "photos" / "a (2).jpg").read_text(encoding="utf-8") == "incoming"
+
+    def test_the_share_root_cannot_be_deleted_renamed_or_moved(self, share):
+        """delete("/") used to reach shutil.move(root, root/.filehub-trash/root) -- a directory moved
+        into its own subtree. That raised OSError and became a 500 instead of a refusal."""
+        jail = Jail(share)
+        for action in (
+            lambda: jail.delete(VirtualPath("/")),
+            lambda: jail.delete(VirtualPath("/"), permanent=True),
+            lambda: jail.rename(VirtualPath("/"), "gone"),
+            lambda: jail.move(VirtualPath("/"), VirtualPath("/docs")),
+            lambda: jail.copy(VirtualPath("/"), VirtualPath("/docs")),
+        ):
+            with pytest.raises(BadPath):
+                action()
+        assert (share / "docs" / "notes.txt").exists()
+        assert (share / "photos" / "a.jpg").exists()
 
     def test_move_a_directory_between_levels(self, share):
         jail = Jail(share)

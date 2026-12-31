@@ -30,16 +30,18 @@ The `[S]`/`[R]`/`[L]` tags below mark **how each item is verified**, not whether
       prints the detected serving IP with no hardcoding; kill-switch and auto-stop work
 
 ## Phase 2 — Server, auth, file operations
-> Not started. Phase 1's `[S]`/`[R]` tier is green; the `[L]` tier is the only blocker.
-> Already scaffolded from Phase 1: `config.py` (settings + secret generation), `cli.py`
-> (`--headless --run-seconds`, stable exit codes), `net/subprocessutil.py`, `logging_setup.py`.
+> `[S]`/`[R]` tier PASSED 2026-12-31: 595 tests, ruff clean, 91 checks over a real socket, and the
+> built wheel installs and serves. Record + live-gate steps: `docs/PHASE2_RESULTS.md`.
+> Do not start Phase 3's `[L]` work until Phase 1's and Phase 2's live gates are recorded.
 - [S] `server/fs.py` jail + traversal/reparse fuzz suite
+- [S] `db.py` — WAL, one connection per thread, schema v1, forward-only migration
 - [S] browse · upload · download · rename · move · delete→trash · mkdir · search
 - [S] resumable chunked uploads with per-part SHA-256 + assembly
 - [S] `Range`/`206` downloads, media streaming, ETag/Last-Modified
 - [S] PIN auth, `scrypt`, roles, rate limiting, cool-down, CSRF, security headers
-- [S] mobile-first UI with all assets in `static/` (assert: zero external URLs in templates)
+- [S] mobile-first UI with all assets in `static/` (asserted: zero external URLs in templates/static)
 - [S] waitress under TLS-off, port selection, `--headless` CLI
+- [S] packaging guards — every `src` dir is a real package, web assets declared as package data
 - [L] **Gate:** phone joins hotspot → logs in → uploads 2 GB video (hash matches) → downloads it
       back → rename/delete/mkdir work; airplane-mode laptop the whole time
 

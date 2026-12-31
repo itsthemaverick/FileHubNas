@@ -13,6 +13,7 @@ across restarts within the window.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 
@@ -37,12 +38,23 @@ def _ip_bucket(client_ip: str) -> str:
 
 
 def _pin_bucket(identifier: str, role_hint: str = "") -> str:
-    """Bucket keyed on what was *attempted*, never on the secret.
+    """A bucket name that can never contain the secret, structurally rather than by convention.
 
-    The identifier is the role name (there are only two PINs) or a device label, so this table can
-    never end up storing a PIN or a hash — which matters because the GUI renders it.
+    The docstring used to just *claim* this and rely on every caller passing a role or device label.
+    One caller handing in the guess — which is exactly what a login route under pressure does — would
+    have written every attempted PIN into ``login_attempts``, turning the rate limiter into a list of
+    what the attacker tried and leaking it to whatever renders that table. So the free text is a label
+    only, and everything else goes through a one-way digest: distinct identifiers still get distinct
+    buckets, and nothing reversible or readable is stored.
     """
-    return f"pin:{(role_hint or identifier or 'unknown')[:64]}"
+    label = (role_hint or "").strip().replace(" ", "_")[:32]
+    if not identifier:
+        return f"pin:{label or 'unknown'}"
+    if label and identifier == label:
+        # "readonly" as an identifier is a role, not a secret: keep it legible.
+        return f"pin:{label}"
+    digest = hashlib.sha256(identifier.encode("utf-8")).hexdigest()[:16]
+    return f"pin:{label}:{digest}" if label else f"pin:h{digest}"
 
 
 def status(client_ip: str = "", identifier: str = "", *, now: float | None = None) -> dict[str, float | int]:

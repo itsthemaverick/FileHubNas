@@ -36,6 +36,22 @@ from fakes.commandrunner import Script, default_script  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def app_data(tmp_path, monkeypatch):
+    """Isolate the database and settings directory.
+
+    Without this, any test that touches :mod:`filehubnas.db` opens a connection against the real
+    ``%LOCALAPPDATA%/FileHubNAS/filehub.db`` of whoever runs the suite — which both pollutes the
+    developer's machine and makes tests order-dependent through a shared sessions table.
+    """
+    from filehubnas import db
+
+    monkeypatch.setenv("FILEHUBNAS_DATA_DIR", str(tmp_path / "appdata"))
+    db.reset_for_tests()
+    yield
+    db.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _clean_environment():
     """Global-state hygiene: these modules keep process-wide singletons on purpose."""
     from filehubnas.hotspot import adapterinfo
@@ -135,3 +151,24 @@ def recorded_ipconfig(fixtures_dir):
         return parse_ipconfig((fixtures_dir / name).read_text(encoding="utf-8"))
 
     return load
+
+
+@pytest.fixture
+def share(tmp_path):
+    """A populated share root mirroring a folder that has been used for a week.
+
+    Subfolders, a dot-file, a spaced unicode name, and a sibling file deliberately *outside* the
+    jail so that a containment assertion can name what must not be reachable.
+    """
+    root = tmp_path / "share"
+    (root / "docs").mkdir(parents=True)
+    (root / "photos" / "2024").mkdir(parents=True)
+    (root / "docs" / "a.txt").write_text("alpha contents\n", encoding="utf-8")
+    (root / "docs" / "b.bin").write_bytes(bytes(range(256)) * 40)
+    (root / "photos" / "holiday.jpg").write_bytes(b"\xff\xd8jpeg\xff\xd9")
+    (root / "photos" / "2024" / "one more.png").write_bytes(b"\x89png")
+    (root / ".hidden").write_text("secret", encoding="utf-8")
+    (root / "vid.mp4").write_bytes(b"0123456789" * 100)
+    (root.parent / "outside.txt").write_text("not in the jail", encoding="utf-8")
+
+    return root

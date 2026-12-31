@@ -29,10 +29,17 @@ PIN_LENGTH = 6
 
 #: Production parameters. 32 MiB, ~100 ms. Deliberately not configurable by callers.
 STRONG = (1 << 15, 8, 1)
-#: Used by the test-suite only, via ``profile=TEST``. 64 KiB, ~1 ms.
+#: Deliberately *below* the verification floor: used by tests that assert a weak stored hash is
+#: refused, and by nothing that expects ``verify_pin`` to succeed.
 TEST = (1 << 12, 8, 1)
+#: The fastest profile that ``verify_pin`` accepts without a bypass flag, i.e. exactly at the floor.
+#: Use this to seed test fixtures — it keeps the suite honest (a weak hash is rejected because it is
+#: weak, not because the test turned the check off) at ~10x the cost of STRONG rather than 1000x.
+CI = (1 << 14, 8, 1)
 
-_MIN_N = 1 << 14  # anything below this in a stored hash means the file did not come from a release
+# Anything below this in a *stored* hash means the file did not come from a release build, so we
+# refuse rather than silently trade the user's offline-brute-force resistance for compatibility.
+_MIN_N = CI[0]
 KEY_LEN = 32
 SALT_LEN = 16
 
@@ -63,7 +70,7 @@ def hash_pin(pin: str, *, profile: tuple[int, int, int] = STRONG) -> str:
         raise ValueError("cannot hash an empty PIN")
     n, r, p = profile
     salt = secrets.token_bytes(SALT_LEN)
-    digest = hashlib.scrypt(secret.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=KEY_LEN)
+    digest = _scrypt(secret, salt, n, r, p)
     return "$".join(
         (
             ALGORITHM,
@@ -73,6 +80,21 @@ def hash_pin(pin: str, *, profile: tuple[int, int, int] = STRONG) -> str:
             _b64(salt),
             _b64(digest),
         )
+    )
+
+
+def _scrypt(secret: str, salt: bytes, n: int, r: int, p: int) -> bytes:
+    """scrypt with an explicit memory ceiling.
+
+    ``hashlib.scrypt`` defaults ``maxmem`` to OpenSSL's 32 MiB, and the production profile
+    (n=2**15, r=8) needs 128·N·r = 32 MiB *exactly* — so the default raises
+    ``[digital envelope routines] memory limit exceeded``. Left unfixed this crashes the first-run
+    PIN screen on every real machine, and the failure only shows up with the production profile, i.e.
+    never in a suite that hashes with a smaller one.
+    """
+    need = 128 * n * r * p + (1 << 20)  # working set plus allocator slack
+    return hashlib.scrypt(
+        secret.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=KEY_LEN, maxmem=need
     )
 
 
@@ -109,11 +131,14 @@ def verify_pin(pin: str, encoded: str, *, allow_weak: bool = False) -> bool:
     if not secret:
         return False
     try:
+        n, r, p = params
+        # Same explicit ceiling as _scrypt: a stored STRONG hash must be verifiable, and hashlib's
+        # default maxmem is exactly the amount this profile needs.
         candidate = hashlib.scrypt(
-            secret.encode("utf-8"), salt=raw_salt, n=params[0], r=params[1], p=params[2],
-            dklen=len(raw_digest),
+            secret.encode("utf-8"), salt=raw_salt, n=n, r=r, p=p,
+            dklen=len(raw_digest), maxmem=128 * n * r * p + (1 << 20),
         )
-    except (ValueError, MemoryError) as exc:
+    except (ValueError, MemoryError, OverflowError) as exc:
         log.error("scrypt failed for stored parameters %s: %s", params, exc)
         return False
     return hmac.compare_digest(candidate, raw_digest)
@@ -133,14 +158,18 @@ def strength_report(encoded: str) -> dict[str, object]:
     if len(parts) != 6 or parts[0] != ALGORITHM:
         return {"algorithm": parts[0] if parts else "none", "ok": False, "reason": "unrecognised format"}
     n, r, p = (int(part) for part in parts[1:4])
+    ok = n >= _MIN_N
     return {
         "algorithm": ALGORITHM,
         "n": n,
         "r": r,
         "p": p,
         "memory_mib": max(1, (n * r * 128) // (1024 * 1024)),
-        "ok": n >= _MIN_N,
-        "reason": "" if n >= _MIN_N else f"n={n} is below the {_MIN_N} floor",
+        "ok": ok,
+        # distinct from `ok`: a hash can be acceptable but still lighter than what this build would
+        # produce, which is what drives the silent upgrade on next successful login.
+        "needs_rehash": (n, r, p) != STRONG,
+        "reason": "" if ok else f"n={n} is below the {_MIN_N} floor",
     }
 
 
@@ -153,6 +182,7 @@ def _unb64(text: str) -> bytes:
 
 
 __all__ = [
+    "CI",
     "ALGORITHM",
     "PIN_LENGTH",
     "ROLES",

@@ -78,9 +78,11 @@ def run_headless(args) -> int:
         print(error.user_text(), file=sys.stderr)
         return 2
     print(f"{APP_NAME} serving {lease.ipv4}:{args.port} via {lease.backend.value}")
-    print("Phase 2 wires the Flask/waitress server here; Ctrl-C to stop.")
     deadline = (time.monotonic() + args.run_seconds) if args.run_seconds else None
+    server = None
+    thread = None
     try:
+        server, thread = _start_server(args, lease)
         while deadline is None or time.monotonic() < deadline:
             time.sleep(0.5)
             status = manager.refresh()
@@ -90,8 +92,51 @@ def run_headless(args) -> int:
     except KeyboardInterrupt:
         print("stopping…")
     finally:
+        if server is not None:
+            server.close()
+            if thread is not None:
+                thread.join(timeout=5)
         manager.stop(force=True)
     return 0
+
+
+def _start_server(args, lease):
+    """Bring up waitress on a daemon thread so the watchdog loop above keeps running.
+
+    The server outlives no shutdown path: the caller always closes it, because a leaked listener on
+    0.0.0.0 stays reachable to the hotspot after the hotspot itself is supposed to be gone.
+    """
+    import threading
+    from pathlib import Path
+
+    from . import config as settings
+    from .paths import ensure_dirs
+    from .server.app import ServerState, build_server, create_app
+    from .server.fs import Jail
+
+    ensure_dirs()
+    issued = settings.ensure_first_run_secrets()
+    for role in ("readonly", "readwrite"):
+        key = f"pin_{role}"
+        if issued.get(key):
+            # Printed only on the run that generated them; settings.json holds just the hash, so a
+            # lost PIN is recovered by regenerating rather than by reading it back off disk.
+            print(f"{key} PIN (shown once, not stored): {issued[key]}")
+    share = Path(args.folder).expanduser() if args.folder else settings.share_dir()
+    if not share.is_dir():
+        print(f"share folder does not exist: {share}", file=sys.stderr)
+        return None, None
+    state = ServerState(
+        jail=Jail(share, read_only=True),
+        hashes=settings.pin_hashes(),
+        port=args.port,
+        lease=lease,
+    )
+    app = create_app(state)
+    server = build_server(app, port=args.port)
+    thread = threading.Thread(target=server.run, name="filehubnas-serve", daemon=True)
+    thread.start()
+    return server, thread
 
 
 def run_smoke(args) -> int:

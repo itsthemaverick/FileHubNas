@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Files · {{ app }}{% endblock %}
+{% block body %}
+<header class="bar">
+  <strong>{{ app }}</strong>
+  <span class="role" id="role">{{ role }}</span>
+  <button id="pick" class="ghost" {% if role != 'readwrite' %}disabled{% endif %}>Upload</button>
+  <input id="file" type="file" multiple hidden>
+  <button id="out" class="ghost">Sign out</button>
+</header>
+<nav class="crumbs" id="crumbs"></nav>
+<ul class="listing" id="listing" aria-live="polite"></ul>
+<p class="status" id="status" role="status"></p>
+<div class="queue" id="queue" hidden></div>
+{% endblock %}

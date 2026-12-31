@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import db
-from .fs import BadPath, EscapeAttempt, Jail, NotFound, UPLOAD_DIRNAME, VirtualPath
+from .fs import UPLOAD_DIRNAME, BadPath, EscapeAttempt, Jail, NotFound, VirtualPath
 
 log = logging.getLogger("filehubnas.server.uploads")
 
@@ -152,7 +152,7 @@ class UploadStore:
         if not safe_name:
             raise BadPath("filename required")
         if size is None or size < 0:
-            raise UploadError("size must be a non-negative integer")
+            raise UploadError("size must be a non-negative integer", status=400)
         if size == 0:
             raise UploadError("empty files are written directly, not as an upload session")
         chunk = _clamp_chunk(chunk_size)
@@ -486,6 +486,9 @@ class UploadStore:
 
     @staticmethod
     def _expected_part_size(state: UploadState, part_no: int) -> int:
+        # A declared-empty file is a legitimate upload (0-byte placeholder) with one 0-byte part.
+        if state.size == 0:
+            return 0
         total_parts = UploadStore._part_count(state.size, state.chunk_size)
         if part_no < total_parts - 1:
             return state.chunk_size
@@ -541,21 +544,38 @@ def _human(nbytes: float) -> str:
     return f"{nbytes:.1f} PiB"
 
 
-def suggest_chunk_size(rtt_ms: float, mbit_s: float) -> int:
-    """Bandwidth-delay product sizing, clamped to the negotiated range.
+#: Bytes that should take about this long to push, so a part's fixed cost is a rounding error
+#: against its transfer time. See :func:`suggest_chunk_size`.
+PART_TARGET_SECONDS = 0.75
 
-    A chunk has to be small enough that losing one is cheap and large enough that per-request overhead
-    does not dominate on a 40 ms Wi-Fi round trip. ``BDP = bandwidth * rtt`` is the point where the
-    pipe stays full without the client buffering more than one in-flight chunk, and it is the reason
-    a fixed 4 MiB is a guess rather than a decision.
+
+def suggest_chunk_size(rtt_ms: float, mbit_s: float) -> int:
+    """The larger of "keeps the pipe full" and "amortises the cost of a part", then clamped.
+
+    Two costs pull in opposite directions and pure BDP sizing only sees one of them.
+
+    *Too small*: every part costs an HTTP request, a SHA-256 pass, an ``fsync`` and a SQLite
+    transaction. Sizing to exactly ``BDP * 2`` on a fast LAN gives 256 KiB parts, i.e. 16,000 fsyncs
+    for a 4 GB video, and the fixed cost dominates the transfer.
+    *Too large*: losing a part means re-sending it, and on a phone that drops whenever the screen
+    sleeps, a part is the unit of lost work.
+
+    So: ``max(BDP * 2, bandwidth * PART_TARGET_SECONDS)`` — at least one chunk in flight plus one being
+    read, and at least three quarters of a second of data so the per-part overhead amortises. On a slow
+    crowded hotspot the floor wins and parts stay small and cheap to retry; on a fast link the target
+    wins and the number of fsyncs falls. A fixed 4 MiB is a guess that is wrong at both ends.
     """
     if rtt_ms <= 0 or mbit_s <= 0:
         return CHUNK_DEFAULT
-    bdp_bytes = (mbit_s * 1e6 / 8.0) * (rtt_ms / 1000.0)
-    return _clamp_chunk(int(bdp_bytes * 2))  # 2x BDP: one chunk in flight, one being read
+    bytes_per_second = mbit_s * 1e6 / 8.0
+    bdp_bytes = bytes_per_second * (rtt_ms / 1000.0)
+    in_flight = int(bdp_bytes * 2)  # one chunk in flight, one being read
+    amortised = int(bytes_per_second * PART_TARGET_SECONDS)
+    return _clamp_chunk(max(in_flight, amortised))
 
 
 __all__ = [
+    "PART_TARGET_SECONDS",
     "ABANDON_AFTER",
     "CHUNK_DEFAULT",
     "CHUNK_MAX",

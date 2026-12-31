@@ -83,11 +83,15 @@ def _host_of(value: str) -> str:
     return authority.rsplit(":", 1)[0] if authority.count(":") == 1 else authority
 
 
-def origin_allowed(origin: str, expected_hosts: set[str]) -> bool:
-    """True when ``origin``'s host is one we are actually listening on.
+def origin_allowed(origin: str, expected_hosts: set[str], *, port: int | None = None) -> bool:
+    """True when ``origin``'s host (and port, when given) is one we are actually listening on.
 
     ``expected_hosts`` comes from the hotspot's *detected* address, not a constant, because the
     address moves; an attacker page on the same LAN cannot put our IP in its ``Origin``.
+
+    The port matters as well as the host: an origin of ``http://192.168.137.1:8766`` is *not* this
+    app, and accepting it would let any other service on the PC's hotspot address mint a
+    same-looking origin.
     """
     if not origin:
         return True  # non-browser client (curl, the GUI's own health probe); header checks still apply
@@ -95,6 +99,14 @@ def origin_allowed(origin: str, expected_hosts: set[str]) -> bool:
     if scheme not in ("http", "https"):
         return False
     host = _host_of(origin)
+    if not host or "@" in origin or ":" in host:
+        return False  # userinfo or an unparsed IPv6/host:port remnant is not a bare hostname
+    if port is not None:
+        _, _, stated = origin.rpartition(":")
+        if "/" in stated:
+            pass  # no port in the origin at all: default for the scheme, so not ours to compare
+        elif not stated.isdigit() or int(stated) != port:
+            return False
     return host in expected_hosts or host in LOCAL_HOSTS
 
 
@@ -107,17 +119,16 @@ def host_allowed(host_header: str, expected_hosts: set[str], *, port: int | None
     """
     if not host_header:
         return False
-    host = _host_of(host_header)
-    if host in LOCAL_HOSTS:
-        return True
-    if host in expected_hosts:
-        return True
-    # ``Host: 169.254.137.1:8471`` arrives split; compare the port too when we know it.
+    # The port is checked *first*: a `return True` for an allowed hostname earlier would make this
+    # check unreachable, and `Host: 192.168.137.1:9999` would be accepted for a server on 8765.
     if port is not None and ":" in host_header:
         _, _, stated = host_header.rpartition(":")
         if stated.isdigit() and int(stated) != port:
             return False
-    return False
+    host = _host_of(host_header)
+    if host in LOCAL_HOSTS:
+        return True
+    return host in expected_hosts
 
 
 def revoke(session: str) -> None:

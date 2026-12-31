@@ -27,8 +27,8 @@ Think "NAS you can put in a backpack": the laptop is the server, the access poin
 
 | Phase | Scope | Automated gate | Live gate (needs the laptop) |
 |---|---|---|---|
-| 1 | Hotspot: 4 backends, runtime IP detection, capability diagnosis, QR | ✅ 198 tests, ruff clean | ⏳ awaiting `--live` run |
-| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | not started | — |
+| 1 | Hotspot: 4 backends, runtime IP detection, capability diagnosis, QR | ✅ 228 tests, ruff clean | ⏳ awaiting `--live` run |
+| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | ✅ 368 tests + 91 live-socket checks, ruff clean | ⏳ awaiting phone run |
 | 3 | PyQt5 GUI, tray, two QR codes, clients, speed, logs | not started | — |
 | 4 | PyInstaller one-folder + Inno Setup 7 installer | not started | — |
 | 5 | Optional SMB share, HTTPS with a local CA | not started | — |
@@ -50,6 +50,20 @@ python scripts/phase1_hotspot_poc.py --live --serve   # really start it (Windows
 
 `--live` prints the detected serving address, the reason that interface won, and both QR codes in
 the terminal and as PNGs. It always stops what it started, including on Ctrl-C.
+
+## Try Phase 2 right now
+
+Phase 2 is the HTTP server: jail, resumable uploads, byte-range streaming, PIN auth. It needs no radio
+and no admin rights, so the whole thing runs on Linux and macOS too.
+
+```bash
+python scripts/phase2_server_smoke.py                      # 91 checks over a real socket, throwaway folder
+python -m filehubnas.cli --headless --folder <path> --run-seconds 600
+```
+
+The second command prints the share URL on the detected hotspot address; on a non-Windows box use
+`--folder` plus `http://localhost:<port>/` to drive the browser UI. The first run prints both PINs once
+— `settings.json` stores only scrypt hashes, so a lost PIN is recovered by regenerating, never read back.
 
 ## Layout
 

@@ -339,6 +339,8 @@ class Jail:
     def listdir(self, vp: VirtualPath, *, include_hidden: bool = False) -> list[Entry]:
         real = self.resolve(vp)
         if not real.is_dir():
+            # NotADirectoryError rather than a jail error: it is an OSError the caller may already be
+            # catching, and its argument is the *virtual* path, never a real one.
             raise NotADirectoryError(vp.value)
         entries: list[Entry] = []
         try:
@@ -536,6 +538,7 @@ class Jail:
 
     def rename(self, vp: VirtualPath, new_name: str) -> Entry:
         self._assert_writable()
+        self._reject_root(vp)
         self._reject_reserved(vp)
         check_segment_name(new_name)
         if new_name in RESERVED_NAMES:
@@ -555,6 +558,7 @@ class Jail:
         self._assert_writable()
         self._reject_reserved(vp)
         self._reject_reserved(destination)
+        self._reject_root(vp)
         source = self.resolve(vp, for_write=True)
         if not source.exists():
             raise NotFound(vp.value)
@@ -566,13 +570,26 @@ class Jail:
             raise Conflict("cannot move a directory into itself or into its own subtree")
         if not dest_dir.is_dir():
             raise NotFound(f"{destination.value} is not a directory")
-        target = self._unique_target(destination.child(source.name))
+        # "Move to the folder it is already in" must be a no-op. Without this the unique-name logic
+        # below kicks in and produces clip (2).dat beside the original -- a duplicate, not a move.
+        # Drag-onto-the-same-folder is the most common accidental move there is, and silently forking
+        # the user's file is the worst possible outcome for it.
+        natural = destination.child(source.name)
+        # ``same_file_as`` is 3.12+ and this has to work on 3.11, so compare (dev, ino) directly.
+        # resolve() is asked for the *write* view so a name that would land outside the share raises
+        # here rather than at os.replace.
+        if _same_file(self.resolve(natural, for_write=True), source):
+            return self.stat(vp)
+        target = self._unique_target(natural)
         target_real = self.resolve(target, for_write=True)
         os.replace(str(source), str(target_real))
         return self.stat(target)
 
     def copy(self, vp: VirtualPath, destination: VirtualPath) -> Entry:
         self._assert_writable()
+        # Ordered before the is_file() test so "you cannot copy the whole share" reads as a refusal and
+        # not as "not found" -- the root exists, it is just not a file this method accepts.
+        self._reject_root(vp)
         self._reject_reserved(destination)
         source = self.resolve(vp)
         if not source.is_file():
@@ -583,9 +600,21 @@ class Jail:
         shutil.copy2(str(source), str(target_real))
         return self.stat(target)
 
+    def _reject_root(self, vp: VirtualPath) -> None:
+        """The share root itself is not the user's to delete.
+
+        Without this, ``delete("/")`` reached ``shutil.move(root, root/.filehub-trash/<name>)`` — a
+        directory moved into its own subtree, which raises OSError and surfaces as a 500 on a request
+        that should simply be refused. Worse, on a platform where the move is attempted incrementally
+        it can half-execute before failing, so the refusal has to come first, not as error handling.
+        """
+        if not _relative_parts(vp):
+            raise BadPath("the share folder itself cannot be deleted")
+
     def delete(self, vp: VirtualPath, *, permanent: bool = False) -> str:
         """Move to trash (default) or remove. Returns where it went, for the UI toast."""
         self._assert_writable()
+        self._reject_root(vp)
         # First, before resolve() and before any existence test: an attacker who can provoke a
         # NotFound here would otherwise learn nothing but also, worse, reach the delete itself on a
         # race. Refusal must not depend on the filesystem state.
@@ -675,6 +704,15 @@ class Jail:
 # --------------------------------------------------------------------------- platform helpers
 def _fold(text: str) -> str:
     return text.casefold().rstrip("\\/") if os.name == "nt" else text
+
+
+def _same_file(left: object, right: object) -> bool:
+    """True when two resolved paths are the same file, even if the names differ."""
+    try:
+        a, b = os.stat(left), os.stat(right)
+    except OSError:
+        return False
+    return a.st_dev == b.st_dev and a.st_ino == b.st_ino
 
 
 def _is_reparse_point(path: Path) -> bool:

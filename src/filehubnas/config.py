@@ -204,14 +204,20 @@ def first_run() -> bool:
 
 
 def ensure_first_run_secrets() -> dict[str, str]:
-    """Generate the Wi-Fi passphrase and two role PINs once, and return them for display.
+    """Generate the passphrase and the two role PINs once, and return whatever is displayable.
 
-    The passphrase is stored (it has to be — it goes into a QR code and into ``netsh``). The PINs
-    are **not** stored here: they must land as salted scrypt hashes via ``security/pin.py`` in
-    Phase 2, and a plain or single-round SHA-256 of a 6-digit PIN is worthless, so Phase 1
-    deliberately has no placeholder. Anything that reads ``pin_*_hash`` before Phase 2 sees "" and
-    must treat that as "no PIN configured yet", never as "empty PIN accepted".
+    The passphrase is stored in the clear because it has to be: it goes into a QR code and into
+    ``netsh``. The PINs are stored **only as scrypt hashes** — a plain or single-round SHA-256 of a
+    6-digit PIN is worthless against someone who has copied settings.json. The plaintext PINs are
+    therefore returned exactly once, on the run that generated them; after that the caller gets the
+    hashes' existence but not their secret, and the only way to see them again is
+    :func:`reset_pins`.
+
+    Phase 1 left ``pin_*_hash`` empty on purpose and every reader treats "" as "no PIN configured",
+    never as "empty PIN accepted".
     """
+    from .security.pin import STRONG, hash_pin
+
     settings = load()
     created: dict[str, str] = {}
     if not settings["hotspot.ssid"]:
@@ -219,18 +225,77 @@ def ensure_first_run_secrets() -> dict[str, str]:
     newly_generated = not settings["hotspot.passphrase"]
     if newly_generated:
         settings["hotspot.passphrase"] = generate_passphrase()
+    for role in ("readonly", "readwrite"):
+        key = f"security.pin_{role}_hash"
+        if not settings[key]:
+            plain = generate_pin()
+            settings[key] = hash_pin(plain, profile=STRONG)
+            created[f"pin_{role}"] = plain
     settings.save()
     # Always echo the live passphrase: the GUI needs it to draw the QR, and returning it only on
     # first run would make a restart look like there is no key configured.
     created["passphrase"] = settings["hotspot.passphrase"]
     created["ssid"] = settings["hotspot.ssid"]
-    created["pin_readonly"] = generate_pin()
-    created["pin_readwrite"] = generate_pin()
-    if not newly_generated:
-        log.debug("settings already had a passphrase; PINs re-issued for this session only")
-    else:
-        log.info("first-run passphrase generated and stored; PINs shown once, never persisted")
+    if created.get("pin_readonly"):
+        log.info("first-run PINs generated; shown once and stored only as scrypt hashes")
     return created
+
+
+def reset_pins() -> dict[str, str]:
+    """Issue new PINs and return the plaintext. Explicit, because the old ones are unrecoverable."""
+    from .security.pin import STRONG, hash_pin
+
+    settings = load()
+    issued: dict[str, str] = {}
+    for role in ("readonly", "readwrite"):
+        plain = generate_pin()
+        settings[f"security.pin_{role}_hash"] = hash_pin(plain, profile=STRONG)
+        issued[f"pin_{role}"] = plain
+    settings.save()
+    log.info("PINs reset; existing sessions are revoked because their identity is gone")
+    # A PIN the user no longer knows must not leave a live session behind.
+    from .security import csrf
+
+    for row in db_sessions():
+        csrf.revoke(row)
+    return issued
+
+
+def db_sessions() -> list[str]:
+    from . import db
+
+    try:
+        return [row["token"] for row in db.query("SELECT token FROM sessions WHERE revoked_at IS NULL")]
+    except Exception:  # noqa: BLE001 - settings work must not fail because the DB is not open yet
+        return []
+
+
+def pin_hashes() -> dict[str, str]:
+    """The stored hashes, keyed the way :func:`filehubnas.server.security.login` wants them.
+
+    An empty value means *no PIN configured*, which login must refuse rather than treat as "".
+    """
+    settings = load()
+    return {
+        "pin_readonly_hash": settings["security.pin_readonly_hash"] or "",
+        "pin_readwrite_hash": settings["security.pin_readwrite_hash"] or "",
+    }
+
+
+def share_dir() -> Path:
+    """The folder being shared, created on demand.
+
+    Defaults to a dedicated ``~/FileHubNAS`` rather than Documents: sharing Documents over a hotspot
+    the user's friends can join is not a safe default, and the point of the setting is that it is
+    deliberately a folder the user chose.
+    """
+    raw = load()["share.root"] or ""
+    root = Path(raw).expanduser() if raw else Path.home() / "FileHubNAS"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        log.warning("could not create share folder %s", root)
+    return root
 
 
 def hotspot_config_from_settings(**overrides) -> Config:

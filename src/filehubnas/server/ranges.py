@@ -42,7 +42,15 @@ class ByteRange:
 
 
 class RangeError(ValueError):
-    """The header was syntactically fine but unsatisfiable for this file."""
+    """The header was syntactically fine but unsatisfiable for this file.
+
+    ``total`` carries the file size so the route can build the mandatory
+    ``Content-Range: bytes */<size>`` for a 416 without re-statting.
+    """
+
+    def __init__(self, message: str, total: int | None = None) -> None:
+        super().__init__(message)
+        self.total = total
 
 
 def parse(header: str | None, size: int) -> ByteRange | None:
@@ -76,10 +84,10 @@ def parse(header: str | None, size: int) -> ByteRange | None:
         return ByteRange(start, size - 1)
     start = int(first)
     if start >= size:
-        raise RangeError(f"start {start} is beyond the end of a {size}-byte file")
+        raise RangeError(f"start {start} is beyond the end of a {size}-byte file", total=size)
     end = int(last) if last else size - 1
     if end < start:
-        raise RangeError(f"range end {end} precedes start {start}")
+        raise RangeError(f"range end {end} precedes start {start}", total=size)
     return ByteRange(start, min(end, size - 1))
 
 

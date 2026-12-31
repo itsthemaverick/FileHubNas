@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import time
 
 import pytest
 
 from filehubnas import db
-from filehubnas.server.fs import BadPath, Jail, NotFound, VirtualPath
 from filehubnas.server import ranges
+from filehubnas.server.fs import BadPath, Jail, NotFound, VirtualPath
 from filehubnas.server.uploads import (
+    CHUNK_MAX,
+    CHUNK_MIN,
     DiskFull,
     HashMismatch,
     UploadError,
@@ -335,6 +336,31 @@ class TestChunkSizing:
         near = suggest_chunk_size(rtt_ms=30.0, mbit_s=300.0)   # same room, 5 GHz
         assert far < near, (far, near)
         assert 256 * 1024 <= far <= 16 * 1024 * 1024
+
+    def test_it_tracks_bandwidth_rather_than_collapsing_to_the_floor(self):
+        """The BDP-only formula returned CHUNK_MIN (256 KiB) for 4 of 6 realistic hotspots, so the
+        'adaptive' chunk size was a constant and a 4 GB video meant 16,000 fsyncs on a fast link."""
+        slow = suggest_chunk_size(rtt_ms=200.0, mbit_s=2.0)     # far room, crowded band
+        mid = suggest_chunk_size(rtt_ms=60.0, mbit_s=25.0)      # ordinary 2.4 GHz hotspot
+        fast = suggest_chunk_size(rtt_ms=10.0, mbit_s=80.0)     # 5 GHz, same room
+        assert slow < mid < fast, (slow, mid, fast)
+        assert slow == CHUNK_MIN, "a slow link should sit on the floor: retries must stay cheap"
+
+    def test_a_fast_link_reaches_the_ceiling_instead_of_the_floor(self):
+        assert suggest_chunk_size(rtt_ms=4.0, mbit_s=250.0) == CHUNK_MAX
+
+    def test_part_count_stays_sane_for_a_4_gb_video_on_the_slowest_link(self):
+        """Parts are not free: each one is an fsync plus a SQLite write. This is the number that
+        motivated the target-seconds term."""
+        chunk = suggest_chunk_size(rtt_ms=120.0, mbit_s=8.0)
+        parts = -(-4 * 1024**3 // chunk)
+        assert parts < 10_000, parts
+
+    def test_monotonic_in_both_inputs_over_the_useful_range(self):
+        rtt_sizes = [suggest_chunk_size(rtt_ms=rtt, mbit_s=30.0) for rtt in (5, 20, 60, 150)]
+        assert rtt_sizes == sorted(rtt_sizes), rtt_sizes
+        rate_sizes = [suggest_chunk_size(rtt_ms=40.0, mbit_s=rate) for rate in (2, 10, 40, 150)]
+        assert rate_sizes == sorted(rate_sizes), rate_sizes
 
     def test_nonsense_measurements_fall_back_to_the_default(self):
         assert suggest_chunk_size(0, 0) == 4 * 1024 * 1024

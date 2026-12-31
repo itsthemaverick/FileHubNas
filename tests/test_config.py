@@ -33,15 +33,53 @@ class TestSecrets:
             pin = settings_module.generate_pin()
             assert len(pin) == settings_module.PIN_LENGTH and pin.isdigit()
 
-    def test_first_run_populates_once_and_returns_pins_only_for_display(self):
+    def test_first_run_persists_hashes_and_shows_plaintext_once(self):
+        """Phase 2 replaced the placeholder contract with a stronger one.
+
+        Phase 1 stored "" and refused to hash anything, because a premature plain or single-round
+        PIN would have been worse than none. Now the PINs *are* persisted -- but only as scrypt
+        hashes, and the plaintext is returned exactly once, on the run that generated it.
+        """
         created = settings_module.ensure_first_run_secrets()
         assert created["passphrase"] and created["pin_readonly"] and created["pin_readwrite"]
-        stored = json.loads((settings_module.load()._path).read_text())
-        assert stored["hotspot.passphrase"] == created["passphrase"]
-        assert stored["security.pin_readonly_hash"] == "", (
-            "PINs must not be persisted in any form before Phase 2's scrypt hashes exist"
-        )
         assert created["pin_readwrite"] != created["pin_readonly"]
+        raw = settings_module.load()._path.read_text(encoding="utf-8")
+        stored = json.loads(raw)
+        assert stored["hotspot.passphrase"] == created["passphrase"]
+        for role in ("readonly", "readwrite"):
+            stored_hash = stored[f"security.pin_{role}_hash"]
+            assert stored_hash.startswith("scrypt$"), stored_hash
+            assert int(stored_hash.split("$")[1]) >= 1 << 14, "hash must be at or above the floor"
+            assert created[f"pin_{role}"] not in raw, "the plaintext PIN must never reach the file"
+
+    def test_a_second_run_does_not_change_the_users_pin(self):
+        """Re-issuing on every call meant a restart locked the owner out of their own share while
+        the QR code already handed to a guest kept working."""
+        first = settings_module.ensure_first_run_secrets()
+        second = settings_module.ensure_first_run_secrets()
+        assert "pin_readonly" not in second, "PINs must not be regenerated once hashed"
+        assert second["passphrase"] == first["passphrase"]
+        from filehubnas.security.pin import verify_pin
+
+        hashes = settings_module.pin_hashes()
+        assert verify_pin(first["pin_readonly"], hashes["pin_readonly_hash"])
+        assert verify_pin(first["pin_readwrite"], hashes["pin_readwrite_hash"])
+
+    def test_pin_hashes_are_keyed_the_way_the_login_caller_reads_them(self):
+        settings_module.ensure_first_run_secrets()
+        assert set(settings_module.pin_hashes()) == {
+            "pin_readonly_hash",
+            "pin_readwrite_hash",
+        }
+
+    def test_reset_pins_replaces_the_old_ones(self):
+        before = settings_module.ensure_first_run_secrets()
+        issued = settings_module.reset_pins()
+        from filehubnas.security.pin import verify_pin
+
+        hashes = settings_module.pin_hashes()
+        assert verify_pin(issued["pin_readonly"], hashes["pin_readonly_hash"])
+        assert not verify_pin(before["pin_readonly"], hashes["pin_readonly_hash"])
 
     def test_second_run_keeps_the_key_so_qr_codes_stay_valid(self):
         first = settings_module.ensure_first_run_secrets()
