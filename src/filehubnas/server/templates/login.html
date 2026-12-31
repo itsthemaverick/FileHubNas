@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sign in · {{ app }}{% endblock %}
+{% block body %}
+<main class="wrap">
+  <h1>{{ app }}</h1>
+  <p class="sub">Share files over this PC's mobile hotspot.</p>
+  <form id="login" autocomplete="off">
+    <label for="pin">PIN</label>
+    <input id="pin" name="pin" type="password" inputmode="numeric" autocomplete="one-time-code"
+           placeholder="Enter your PIN" maxlength="12" required>
+    <label for="device">This device <span class="hint">(shown on the PC)</span></label>
+    <input id="device" name="device" type="text" maxlength="40" placeholder="Pixel 8">
+    <button type="submit">Sign in</button>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+  </form>
+  <noscript><p class="warn">This page needs JavaScript. The desktop app does not.</p></noscript>
+</main>
+{% endblock %}

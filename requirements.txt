@@ -1,0 +1,17 @@
+# Runtime dependencies, cross-platform part.
+PyQt5>=5.15.9
+Flask>=3.0
+waitress>=3.0
+qrcode>=7.4
+Pillow>=10.2
+
+# Windows-only PyWinRT projections. Environment markers (not a pip CLI flag) keep these out of
+# the way so `pip install -r requirements.txt` also works on a Linux/macOS dev box, where the
+# offline test suite runs. packaging/build.ps1 installs them explicitly on Windows.
+winrt-Windows.Foundation>=3.1; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=3.1; sys_platform == "win32"
+winrt-Windows.Networking>=3.1; sys_platform == "win32"
+winrt-Windows.Networking.Connectivity>=3.1; sys_platform == "win32"
+winrt-Windows.Networking.NetworkOperators>=3.1; sys_platform == "win32"
+winrt-Windows.Devices.WiFi>=3.1; sys_platform == "win32"
+winrt-Windows.Devices.Enumeration>=3.1; sys_platform == "win32"

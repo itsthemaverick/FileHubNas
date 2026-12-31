@@ -1,0 +1,60 @@
+/* Phone-first: the only client that reliably gets here is a handset on the hotspot. */
+:root {
+  --bg: #101418; --panel: #171c22; --line: #262d36; --fg: #e8ecf1; --dim: #8b97a6;
+  --accent: #4c9aff; --bad: #ff6b6b; --good: #57d38c;
+}
+* { box-sizing: border-box }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.wrap { max-width: 34rem; margin: 0 auto; padding: 12vh 1.25rem 2rem }
+h1 { font-size: 1.6rem; margin: 0 0 .2rem }
+.sub { color: var(--dim); margin: 0 0 1.5rem }
+label { display: block; font-size: .8rem; color: var(--dim); margin: 1rem 0 .3rem }
+.hint { color: var(--dim); font-weight: 400 }
+input {
+  width: 100%; padding: .8rem .9rem; border-radius: .55rem; border: 1px solid var(--line);
+  background: var(--panel); color: var(--fg); font: inherit; letter-spacing: .12em;
+}
+input#device { letter-spacing: normal }
+input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent }
+button {
+  font: inherit; border: 0; border-radius: .55rem; padding: .75rem 1rem; cursor: pointer;
+  background: var(--accent); color: #fff; width: 100%; margin-top: 1.25rem;
+}
+button.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); width: auto; margin: 0 }
+button.small { padding: .3rem .55rem; font-size: .78rem }
+button:disabled { opacity: .45 }
+.bar {
+  display: flex; gap: .5rem; align-items: center; padding: .7rem .9rem;
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2;
+}
+.bar strong { margin-right: auto; font-size: 1rem }
+.role {
+  font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--dim);
+  border: 1px solid var(--line); border-radius: 999px; padding: .15rem .5rem;
+}
+.crumbs { padding: .6rem .9rem; font-size: .85rem; color: var(--dim); border-bottom: 1px solid var(--line) }
+.crumbs a { color: var(--accent); text-decoration: none }
+.listing { list-style: none; margin: 0; padding: 0 .4rem }
+.listing li {
+  display: flex; align-items: center; gap: .6rem; padding: .7rem .5rem;
+  border-bottom: 1px solid var(--line);
+}
+.listing .name { flex: 1; color: var(--fg); text-decoration: none; word-break: break-all }
+.listing .name:hover { color: var(--accent) }
+.listing .meta { color: var(--dim); font-size: .8rem; white-space: nowrap }
+.empty { color: var(--dim); justify-content: center }
+.status { text-align: center; color: var(--dim); min-height: 1.2em; margin: .6rem .9rem; font-size: .85rem }
+.status.error { color: var(--bad) }
+.warn { color: var(--bad); font-size: .85rem }
+.preview { padding: .8rem .9rem; background: var(--panel); border-bottom: 1px solid var(--line) }
+.preview video, .preview img { max-width: 100%; border-radius: .5rem; margin-top: .6rem }
+.queue { padding: .5rem .9rem 1.5rem; display: grid; gap: .35rem }
+.queue .card {
+  font-size: .8rem; color: var(--dim); padding: .45rem .6rem; border-radius: .45rem;
+  background: linear-gradient(to right, color-mix(in srgb, var(--accent) 22%, transparent) var(--p, 0%), var(--panel) var(--p, 0%));
+}
+@media (min-width: 40rem) { .listing li { padding: .55rem .5rem } }
