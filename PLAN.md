@@ -30,7 +30,7 @@ The `[S]`/`[R]`/`[L]` tags below mark **how each item is verified**, not whether
       prints the detected serving IP with no hardcoding; kill-switch and auto-stop work
 
 ## Phase 2 — Server, auth, file operations
-> `[S]`/`[R]` tier PASSED 2026-12-31: 595 tests, ruff clean, 91 checks over a real socket, and the
+> `[S]`/`[R]` tier PASSED 2026-12-31: 647 tests, ruff clean, 105 checks over a real socket, and the
 > built wheel installs and serves. Record + live-gate steps: `docs/PHASE2_RESULTS.md`.
 > Do not start Phase 3's `[L]` work until Phase 1's and Phase 2's live gates are recorded.
 - [S] `server/fs.py` jail + traversal/reparse fuzz suite

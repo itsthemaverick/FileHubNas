@@ -15,6 +15,7 @@ import contextlib
 import logging
 import time
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 from .. import db
 from ..security import csrf, ratelimit
@@ -164,6 +165,63 @@ def require_write(principal: Principal | None) -> str | None:
     return None
 
 
+def _origin_from(url: str) -> str:
+    """``scheme://host[:port]`` of an absolute URL, so a Referer can be judged like an Origin.
+
+    Returns "" on anything unparseable rather than raising: a garbage header is a refused request, not
+    a 500, and the caller treats "" as "no evidence" the same way it treats a missing Origin.
+    """
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def login_allowed(
+    *,
+    origin: str | None,
+    referer: str | None = None,
+    sec_fetch_site: str | None,
+    expected_hosts: set[str],
+    port: int | None = None,
+    trusted_suffixes: tuple[str, ...] = (),
+) -> tuple[bool, str]:
+    """Gate the sign-in form itself, before a single PIN is compared.
+
+    ``/api/login`` is the only mutating route with no session, so there is no CSRF token to validate —
+    and it was left completely unguarded, which is not harmless: the throttle buckets by client IP, and
+    a page on the hotspot can POST guesses from the *victim's own* browser. Eight guesses and the
+    legitimate user is in a 15-minute cool-down on their own share. Refusing the request before
+    :func:`login` runs costs nothing and stops the budget being spent at all.
+
+    Three headers, any of which can be absent:
+
+    * ``Origin`` — a browser sends it on same-origin POST in Chrome and Edge, and in Firefox for
+      secure contexts; a non-browser client (curl, the smoke script, the desktop app's health probe)
+      sends none. Absent means "not a web page", so :func:`csrf.origin_allowed` already returns True
+      for it and a wrong one returns False.
+    * ``Sec-Fetch-Site`` — the header that survives a form submission where ``Origin`` may not. Only
+      ``cross-site`` is refused; ``none``/``same-origin``/``same-site`` and a missing header (older
+      browsers, non-browser clients) pass. Refusing on absence would break the scripted gate for no
+      security gain.
+    """
+    # A Referer stands in when Origin is absent: some browsers leave Origin off exactly where a
+    # same-page navigation would, and an attacker page is not one of those.
+    probe = origin or _origin_from(referer or "")
+    if not csrf.origin_allowed(probe or "", expected_hosts, port=port,
+                               trusted_suffixes=trusted_suffixes):
+        log.warning("rejected a cross-origin sign-in attempt from Origin=%r Referer=%r", origin, referer)
+        return False, "This sign-in came from another page."
+    site = (sec_fetch_site or "").strip().lower()
+    if site == "cross-site":
+        log.warning("rejected a cross-site sign-in attempt (Sec-Fetch-Site: %s)", site)
+        return False, "This sign-in came from another page."
+    return True, ""
+
+
 def mutation_allowed(
     *,
     method: str,
@@ -173,6 +231,7 @@ def mutation_allowed(
     host: str | None,
     expected_hosts: set[str],
     port: int | None = None,
+    trusted_suffixes: tuple[str, ...] = (),
 ) -> tuple[bool, str]:
     """The full gate for a state-changing request. Ordered cheapest and most specific first."""
     if method.upper() in csrf.SAFE_METHODS:
@@ -181,10 +240,12 @@ def mutation_allowed(
         return False, "Sign in first."
     if not supplied_token or not csrf.validate_token(principal.token, supplied_token):
         return False, "This request is missing its security token; reload the page and try again."
-    if not csrf.host_allowed(host or "", expected_hosts, port=port):
+    if not csrf.host_allowed(host or "", expected_hosts, port=port,
+                           trusted_suffixes=trusted_suffixes):
         log.warning("rejected request with unexpected Host=%r from a signed-in session", host)
         return False, "This request was addressed to a host this server is not."
-    if not csrf.origin_allowed(origin or "", expected_hosts, port=port):
+    if not csrf.origin_allowed(origin or "", expected_hosts, port=port,
+                             trusted_suffixes=trusted_suffixes):
         log.warning("rejected cross-origin %s from %s", method, principal.client_ip)
         return False, "This request came from another page; reload and try again."
     return True, ""
@@ -233,6 +294,7 @@ __all__ = [
     "identify",
     "login",
     "logout",
+    "login_allowed",
     "mutation_allowed",
     "require_write",
     "security_headers",

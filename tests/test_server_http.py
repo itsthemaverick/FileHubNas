@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -255,6 +257,107 @@ class TestCrossSiteDefence:
         assert client.get(
             "/api/fs?path=/", headers={"Host": "192.168.137.1", csrf.TOKEN_HEADER: token}
         ).status_code == 200
+
+    # -- the sign-in form itself -------------------------------------------------
+    #
+    # /api/login has no session, so there is no token to check. Before this, it checked nothing at all:
+    # a page on the hotspot could POST guesses from the victim's own browser, and because the throttle
+    # buckets by client IP, eight guesses put the *legitimate user* into a 15-minute cool-down on their
+    # own share. The bypass is spending someone else's allowance, not reading their files.
+
+    def test_a_sign_in_from_another_pages_origin_is_refused(self, anon_client):
+        response = anon_client.post(
+            "/api/login", json={"pin": PIN_RW, "device": "x"},
+            headers={"Host": "192.168.137.1:8765", "Origin": "http://evil.example"},
+        )
+        assert response.status_code == 403
+        assert all(csrf.SESSION_COOKIE not in header for header in response.headers.getlist("Set-Cookie"))
+        body = response.get_json()
+        assert body["ok"] is False
+        assert "another page" in body["message"].lower()
+        assert "Welcome" not in response.get_data(as_text=True)
+
+    def test_a_refused_guess_does_not_cost_the_real_user_any_attempts(self, anon_client):
+        """The point of gating before login(): a page that cannot get through must not spend the budget."""
+        from filehubnas.security import ratelimit
+
+        for _ in range(10):
+            anon_client.post(
+                "/api/login", json={"pin": "000000", "device": "x"},
+                headers={"Host": "192.168.137.1:8765", "Origin": "http://evil.example"},
+            )
+        allowed, state = ratelimit.check(client_ip="127.0.0.1", identifier="pin:readwrite")
+        assert allowed is True, state
+        assert state["attempts"] == 0, f"refused guesses still spent the user's budget: {state}"
+        # …and the real user can still sign in on the very same IP.
+        token = sign_in(anon_client)
+        assert token
+
+    def test_sec_fetch_site_cross_site_is_refused_even_without_an_origin(self, anon_client):
+        # Firefox may omit Origin on a form POST; Sec-Fetch-Site is the header that survives it.
+        response = anon_client.post(
+            "/api/login", json={"pin": PIN_RW, "device": "x"},
+            headers={"Host": "192.168.137.1:8765", "Sec-Fetch-Site": "cross-site"},
+        )
+        assert response.status_code == 403
+
+    def test_a_referer_from_another_site_is_refused(self, anon_client):
+        # Origin is absent on some same-page navigations but a Referer from elsewhere still tells on it.
+        response = anon_client.post(
+            "/api/login", json={"pin": PIN_RW, "device": "x"},
+            headers={"Host": "192.168.137.1:8765", "Referer": "http://evil.example/login"},
+        )
+        assert response.status_code == 403
+
+    def test_a_non_browser_client_still_signs_in(self, anon_client):
+        """curl, the smoke script and the desktop app send neither header; refusing them would break the gate."""
+        response = anon_client.post(
+            "/api/login", json={"pin": PIN_RO, "device": "script"},
+            headers={"Host": "192.168.137.1:8765"},
+        )
+        assert response.status_code == 200, response.get_json()
+        assert response.get_json()["role"] == "readonly"
+
+    def test_same_origin_and_same_site_are_allowed(self, anon_client):
+        host = "192.168.137.1:8765"
+        assert anon_client.post(
+            "/api/login", json={"pin": PIN_RO}, headers={"Host": host, "Origin": f"http://{host}"}
+        ).status_code == 200
+        anon_client.delete_cookie(csrf.SESSION_COOKIE)
+        assert anon_client.post(
+            "/api/login", json={"pin": PIN_RO},
+            headers={"Host": host, "Sec-Fetch-Site": "same-origin"},
+        ).status_code == 200
+
+    def test_a_sign_in_with_a_wrong_origin_does_not_leak_whether_the_pin_was_right(self, anon_client):
+        """403 must be the same answer for a good PIN and a bad one, or the gate becomes an oracle."""
+        good = anon_client.post(
+            "/api/login", json={"pin": PIN_RW},
+            headers={"Host": "192.168.137.1:8765", "Origin": "http://evil.example"},
+        )
+        anon_client.delete_cookie(csrf.SESSION_COOKIE)
+        bad = anon_client.post(
+            "/api/login", json={"pin": "000000"},
+            headers={"Host": "192.168.137.1:8765", "Origin": "http://evil.example"},
+        )
+        assert good.status_code == bad.status_code == 403
+        assert good.get_json()["message"] == bad.get_json()["message"]
+
+    def test_a_json_body_that_is_not_an_object_is_a_400_not_a_crash(self, anon_client):
+        # get_json(silent=True) happily returns a list or a string; payload.get(...) on one is a 500.
+        for payload in ([1, 2], "a string", 42, {"pin": ["1", "2"]}, {"pin": 123456}, {"device": 7}):
+            response = anon_client.post(
+                "/api/login", json=payload, headers={"Host": "192.168.137.1:8765"}
+            )
+            assert response.status_code == 400, (payload, response.status_code, response.get_data(as_text=True))
+
+    def test_a_null_body_means_no_pin_rather_than_a_bad_request(self, anon_client):
+        # `null` is indistinguishable from an absent body once get_json(silent=True) has run, and both
+        # legitimately mean "nothing was typed" → 401 with the same message an empty field gets.
+        response = anon_client.post("/api/login", json=None, headers={"Host": "192.168.137.1:8765"})
+        assert response.status_code == 401
+        assert response.get_json()["message"] == "Enter your PIN."
+
 
 
 class TestPathJailOverHttp:
@@ -570,6 +673,61 @@ class TestStaticAssets:
         names = {path.name for path in templates}
         assert "base.html" in names
         assert names == {"base.html", "login.html", "index.html"}, names
+
+    def test_the_browser_client_uploads_into_the_folder_being_viewed(self, sources):
+        """app.js is shipped, untested by anything else, and it used to omit the destination.
+
+        Every upload therefore landed at the share root: stand in ``photos/2026``, tap Upload, pick
+        twelve files, and they appear one level up — the listing the user is looking at stays empty,
+        which reads as "the upload failed" and invites a retry that duplicates everything. Asserted on
+        the source because there is no browser in CI; the live gate covers the server half.
+        """
+        js = dict(sources)["app.js"]
+        begin = re.search(r"/api/upload/begin.*?\n(?:.*\n)*?.*?\}\)", js)
+        assert begin, "the begin call vanished from app.js"
+        assert re.search(r"dest:\s*joinPath\(cwd,", begin.group(0)), (
+            "app.js must send dest for the folder being viewed, not rely on the server default"
+        )
+
+    def test_a_renamed_upload_is_announced_to_the_user(self, sources):
+        # The server never replaces a same-named file; silence about the rename would look like a
+        # successful overwrite to whoever is watching the queue card.
+        js = dict(sources)["app.js"]
+        assert "saved as" in js, "app.js must surface the destination the server actually used"
+
+    def test_app_js_at_least_parses(self, sources):
+        """A syntax error in app.js makes the whole UI dead and no Python test can see it.
+
+        Skips when node is absent rather than pretending the check ran. It is not a substitute for
+        driving the client — nothing here does that yet — it is the cheap floor under "the file we ship
+        is valid JavaScript".
+        """
+        from filehubnas.server import app as app_module
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("no node on this box; app.js was not parsed")
+        path = Path(app_module.__file__).parent / "static" / "app.js"
+        result = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stderr[:800]
+
+    def test_the_header_cannot_lose_a_button_to_a_narrow_viewport(self, sources):
+        """Upload / Sign out must stay tappable on a 320-400px phone, at any browser zoom.
+
+        They used to sit on one unwrapped flex line with the app title and the role badge, and at
+        390 CSS px Sign out overflowed past the right edge — i.e. on the only class of device this
+        app exists for, the way to end a session (and with it the read-write grant) was off-screen.
+        Found by rendering the header at its real width; asserted on the rule, because the bug is a
+        missing declaration and nothing else.
+        """
+        css = dict(sources)["app.css"]
+        bar = re.search(r"\.bar\s*\{([^}]*)\}", css)
+        assert bar and "flex-wrap: wrap" in bar.group(1), "the header must be allowed to wrap"
+        buttons = re.search(r"\.bar button\s*\{([^}]*)\}", css)
+        assert buttons and "min-width: 0" in buttons.group(1), "flex items cannot shrink below content"
+        # The role badge is what gives way; the buttons are the part that has to remain reachable.
+        hidden = re.search(r"@media \(max-width: [\d.]+rem\)\s*\{[^}]*\.role\s*\{\s*display: none", css)
+        assert hidden, "the badge, not the buttons, should yield the space"
 
     def test_csp_has_no_unsafe_inline_and_needs_none(self):
         # Asserted against the header itself: a template can be clean while the policy still permits

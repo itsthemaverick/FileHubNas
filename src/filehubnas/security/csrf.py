@@ -83,7 +83,28 @@ def _host_of(value: str) -> str:
     return authority.rsplit(":", 1)[0] if authority.count(":") == 1 else authority
 
 
-def origin_allowed(origin: str, expected_hosts: set[str], *, port: int | None = None) -> bool:
+def _host_matches(host: str, expected_hosts: set[str], trusted_suffixes: tuple[str, ...]) -> bool:
+    """Exact membership, or a suffix that starts at a dot boundary.
+
+    The boundary is the whole point: ``"e2b.app" in "evil-e2b.app"`` is True, so a substring test would
+    hand the rebinding defence straight back to anyone who could register a domain name.
+    """
+    if host in expected_hosts or host in LOCAL_HOSTS:
+        return True
+    for suffix in trusted_suffixes:
+        cleaned = suffix.lstrip(".").lower()
+        if cleaned and (host == cleaned or host.endswith("." + cleaned)):
+            return True
+    return False
+
+
+def origin_allowed(
+    origin: str,
+    expected_hosts: set[str],
+    *,
+    port: int | None = None,
+    trusted_suffixes: tuple[str, ...] = (),
+) -> bool:
     """True when ``origin``'s host (and port, when given) is one we are actually listening on.
 
     ``expected_hosts`` comes from the hotspot's *detected* address, not a constant, because the
@@ -107,10 +128,16 @@ def origin_allowed(origin: str, expected_hosts: set[str], *, port: int | None = 
             pass  # no port in the origin at all: default for the scheme, so not ours to compare
         elif not stated.isdigit() or int(stated) != port:
             return False
-    return host in expected_hosts or host in LOCAL_HOSTS
+    return _host_matches(host, expected_hosts, trusted_suffixes)
 
 
-def host_allowed(host_header: str, expected_hosts: set[str], *, port: int | None = None) -> bool:
+def host_allowed(
+    host_header: str,
+    expected_hosts: set[str],
+    *,
+    port: int | None = None,
+    trusted_suffixes: tuple[str, ...] = (),
+) -> bool:
     """Reject a request whose ``Host`` names a machine we are not — the DNS-rebinding guard.
 
     Without this, malware on the phone can resolve ``evil.example`` to ``169.254.137.1`` and the
@@ -120,15 +147,12 @@ def host_allowed(host_header: str, expected_hosts: set[str], *, port: int | None
     if not host_header:
         return False
     # The port is checked *first*: a `return True` for an allowed hostname earlier would make this
-    # check unreachable, and `Host: 192.168.137.1:9999` would be accepted for a server on 8765.
+    # check unreachable, and `Host: 192.168.137.1:9999` would be accepted for a server on 8471.
     if port is not None and ":" in host_header:
         _, _, stated = host_header.rpartition(":")
         if stated.isdigit() and int(stated) != port:
             return False
-    host = _host_of(host_header)
-    if host in LOCAL_HOSTS:
-        return True
-    return host in expected_hosts
+    return _host_matches(_host_of(host_header), expected_hosts, trusted_suffixes)
 
 
 def revoke(session: str) -> None:

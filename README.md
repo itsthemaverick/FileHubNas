@@ -18,6 +18,20 @@ Think "NAS you can put in a backpack": the laptop is the server, the access poin
                                           D:\SharedWithPhone
 ```
 
+## What the phone sees
+
+<img src="docs/screenshots/01-sign-in.png" alt="Sign-in screen: a PIN field and a device name field on a dark phone-sized page, with a blue Sign in button" width="248"> <img src="docs/screenshots/02-files.png" alt="File listing: breadcrumbs, folders first, file sizes as 4.6 MB and 85.9 KB, an Upload and a Sign out button in the header" width="248"> <img src="docs/screenshots/03-upload-resume.png" alt="Upload queue card at 62 percent, stating that only the missing parts will be re-sent" width="248">
+
+**These three are illustrations, not screenshots** — no browser exists in the container that builds
+this repo, so inventing a "capture" would be a lie about the interface. They are drawn by
+`python scripts/render_ui_mocks.py`, which reads the palette out of the shipped `server/static/app.css`
+and the labels out of the templates, so they drift with the real UI instead of with my imagination.
+(That is how they caught a bug, too: at 390 px the header pushed *Sign out* off-screen, so the way to
+end a read-write session was unreachable on the only class of device this app exists for.
+`test_the_header_cannot_lose_a_button_to_a_narrow_viewport` now keeps it fixed.) For a real capture,
+run `filehubnas --serve-only --folder <path> --allow-lan`, open it on a phone, and take a screenshot.
+
+- **Install it** → [`docs/INSTALL.md`](docs/INSTALL.md)
 - **Architecture** → [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - **Risks and mitigations** → [`RISKS.md`](RISKS.md)
 - **Phase plan and gates** → [`PLAN.md`](PLAN.md)
@@ -27,15 +41,16 @@ Think "NAS you can put in a backpack": the laptop is the server, the access poin
 
 | Phase | Scope | Automated gate | Live gate (needs the laptop) |
 |---|---|---|---|
-| 1 | Hotspot: 4 backends, runtime IP detection, capability diagnosis, QR | ✅ 228 tests, ruff clean | ⏳ awaiting `--live` run |
-| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | ✅ 368 tests + 91 live-socket checks, ruff clean | ⏳ awaiting phone run |
+| 1 | Hotspot: 4 backends, runtime IP detection, capability diagnosis, QR | ✅ 228 hotspot tests, ruff clean | ⏳ awaiting `--live` run |
+| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | ✅ 647 tests, ruff clean, 105 live-socket checks | ⏳ awaiting phone run |
 | 3 | PyQt5 GUI, tray, two QR codes, clients, speed, logs | not started | — |
 | 4 | PyInstaller one-folder + Inno Setup 7 installer | not started | — |
 | 5 | Optional SMB share, HTTPS with a local CA | not started | — |
 
 ## Try Phase 1 right now
 
-Works on Windows, and on Linux/macOS for the simulated tiers (no radio, no admin):
+Works on Windows, and on Linux/macOS for the simulated tiers (no radio, no admin). For a proper
+install — venv, the Windows extras, an offline machine — see [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ```bash
 git clone https://github.com/itsthemaverick/FileHubNas && cd FileHubNas
@@ -57,13 +72,19 @@ Phase 2 is the HTTP server: jail, resumable uploads, byte-range streaming, PIN a
 and no admin rights, so the whole thing runs on Linux and macOS too.
 
 ```bash
-python scripts/phase2_server_smoke.py                      # 91 checks over a real socket, throwaway folder
-python -m filehubnas.cli --headless --folder <path> --run-seconds 600
+pip install -e .                                          # or: see docs/INSTALL.md
+python scripts/phase2_server_smoke.py                     # 105 checks over a real socket, throwaway folder
+filehubnas --serve-only --folder <path>                   # the UI, on http://localhost:8471/
 ```
 
-The second command prints the share URL on the detected hotspot address; on a non-Windows box use
-`--folder` plus `http://localhost:<port>/` to drive the browser UI. The first run prints both PINs once
-— `settings.json` stores only scrypt hashes, so a lost PIN is recovered by regenerating, never read back.
+`--serve-only` is the non-Windows entry point: it binds **127.0.0.1** and shares a folder without
+touching a radio, because "no hotspot" also means "no idea who else can reach this port". Add
+`--allow-lan` to bind 0.0.0.0 so a phone on the same network can get in. `--headless` is the Windows
+path — it starts the hotspot and prints the serving address plus both QR codes, and it exits 2 on a
+machine with no access-point radio rather than pretending to serve.
+
+The first run prints both PINs once — `settings.json` stores only scrypt hashes, so a lost PIN is
+recovered with `filehubnas --reset-pins` (which revokes every signed-in device), never read back.
 
 ## Layout
 
@@ -79,8 +100,8 @@ src/filehubnas/
 ├── config.py  db.py  paths.py  logging_setup.py  appinfo.py  cli.py
 packaging/        PyInstaller spec, build.ps1, Inno Setup 7 script                       [P4]
 scripts/          phase 1 proof of concept and dev tools
-tests/            198 tests + a fake winrt projection + recorded ipconfig/netsh output
-docs/             per-phase gate records
+tests/            647 tests + a fake winrt projection + recorded ipconfig/netsh output
+docs/             install guide, per-phase gate records, UI illustrations
 ```
 
 ## Design notes worth knowing up front
@@ -102,10 +123,11 @@ docs/             per-phase gate records
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt
-pytest              # 198 tests; runs on Linux/macOS with no radio and no admin rights
+pip install -e ".[dev]"
+pytest              # 647 passed, 1 skipped; needs no radio, no admin, no internet
 ruff check src tests scripts
 mypy src            # optional
+python scripts/render_ui_mocks.py --check   # README illustrations still track app.css + templates
 ```
 
 Tests never touch a real radio, firewall or `netsh`: `tests/fakes/` provides a fake `winrt`

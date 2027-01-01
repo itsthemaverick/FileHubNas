@@ -17,6 +17,7 @@ import json
 import logging
 import sys
 import time
+from pathlib import Path
 
 from . import __version__, logging_setup
 from .appinfo import APP_NAME, DEFAULT_PORT
@@ -33,6 +34,12 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--doctor", action="store_true", help="print the capability report as text")
     mode.add_argument("--gui", action="store_true", help="start the desktop application")
     mode.add_argument("--headless", action="store_true", help="start hotspot + server, no window")
+    mode.add_argument(
+        "--serve-only", action="store_true",
+        help="start the server without touching the radio (development, or an AP you made yourself)",
+    )
+    mode.add_argument("--reset-pins", action="store_true",
+                      help="issue new PINs and print them once; revokes every live session")
     mode.add_argument("--smoke", action="store_true", help="CI/frozen-build self test")
     mode.add_argument("--install-firewall", action="store_true", help="add the app's inbound rule")
     mode.add_argument("--uninstall-firewall", action="store_true", help="remove rules we created")
@@ -44,6 +51,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--folder", help="folder to share (default: stored setting)")
     parser.add_argument("--ssid", help="hotspot SSID (default: stored/generated)")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument(
+        "--bind", help="address to listen on (default: 127.0.0.1 with --serve-only, 0.0.0.0 with --headless)"
+    )
+    parser.add_argument(
+        "--allow-lan", action="store_true",
+        help="with --serve-only, bind 0.0.0.0 so other devices can reach this folder",
+    )
+    parser.add_argument(
+        "--trust-host-suffix", action="append", default=[], metavar="SUFFIX",
+        help="allow a browser Host ending in this suffix (a reverse proxy or tunnel). SECURITY: this "
+             "widens the DNS-rebinding check; only add what your deployment actually needs",
+    )
     parser.add_argument("--backend", choices=[b.value for b in BackendId], help="force one backend")
     parser.add_argument("--verbose", "-v", action="store_true")
     return parser
@@ -83,6 +102,10 @@ def run_headless(args) -> int:
     thread = None
     try:
         server, thread = _start_server(args, lease)
+        if server is None:
+            # Do not leave a hotspot advertising an SSID that leads to no service: the finally block
+            # below tears the radio down, which is the honest outcome of "we could not start".
+            return 5
         while deadline is None or time.monotonic() < deadline:
             time.sleep(0.5)
             status = manager.refresh()
@@ -100,14 +123,27 @@ def run_headless(args) -> int:
     return 0
 
 
-def _start_server(args, lease):
+def _bind_address(args, *, serving_hotspot: bool) -> str:
+    """Which interface to bind.
+
+    ``--headless`` binds 0.0.0.0 because reaching the phone is the whole point (R13). ``--serve-only``
+    defaults to loopback: it shares a folder with no hotspot and no lease behind it, so a user testing
+    the UI on a cafe Wi-Fi must not be publishing it to the cafe. ``--allow-lan`` is the explicit opt-in.
+    """
+    if args.bind:
+        return args.bind
+    if serving_hotspot or args.allow_lan:
+        return "0.0.0.0"
+    return "127.0.0.1"
+
+
+def _start_server(args, lease, *, bind: str = "0.0.0.0"):
     """Bring up waitress on a daemon thread so the watchdog loop above keeps running.
 
     The server outlives no shutdown path: the caller always closes it, because a leaked listener on
     0.0.0.0 stays reachable to the hotspot after the hotspot itself is supposed to be gone.
     """
     import threading
-    from pathlib import Path
 
     from . import config as settings
     from .paths import ensure_dirs
@@ -131,12 +167,91 @@ def _start_server(args, lease):
         hashes=settings.pin_hashes(),
         port=args.port,
         lease=lease,
+        trusted_host_suffixes=tuple(args.trust_host_suffix),
     )
     app = create_app(state)
-    server = build_server(app, port=args.port)
+    try:
+        server = build_server(app, host=bind, port=args.port)
+    except OSError as error:
+        # waitress binds eagerly, so a listener already holding the port is visible here rather than
+        # as a traceback from a thread. Two instances is the common cause (a second terminal, an
+        # autostart entry plus a manual run) and the message has to name both the port and the fix.
+        print(
+            f"cannot listen on {bind}:{args.port} — {error}. Another {APP_NAME} may already be "
+            f"running; stop it or pass --port.",
+            file=sys.stderr,
+        )
+        return None, None
     thread = threading.Thread(target=server.run, name="filehubnas-serve", daemon=True)
     thread.start()
     return server, thread
+
+
+def run_serve_only(args) -> int:
+    """Serve a folder with no radio involved.
+
+    Two reasons this exists rather than being folded into ``--headless``: the UI has to be developable
+    on Linux and macOS, where there is no tethering API at all; and on Windows you may want the server
+    while an access point you made by hand is already up. Both cases must default to loopback, because
+    "no hotspot" also means "no idea who else can reach this port".
+    """
+    import time
+
+    from .paths import ensure_dirs
+
+    ensure_dirs()
+    from . import config as settings
+
+    share = Path(args.folder).expanduser() if args.folder else settings.share_dir()
+    if args.folder:
+        # Remember it: --serve-only is how the folder gets picked during development, and a user who
+        # passes --folder once should not have to repeat it (or lose it) on the next run.
+        settings.load()["share.root"] = str(share)
+        settings.load().save()
+    if not share.is_dir():
+        print(f"share folder does not exist: {share}", file=sys.stderr)
+        return 5
+    issued = settings.ensure_first_run_secrets()
+    for role in ("readonly", "readwrite"):
+        if issued.get(f"pin_{role}"):
+            print(f"{role} PIN (shown once, not stored): {issued[f'pin_{role}']}")
+    bind = _bind_address(args, serving_hotspot=False)
+    started = _start_server(args, None, bind=bind)
+    if started == (None, None):
+        return 5
+    server, thread = started
+    reach = "localhost" if bind == "127.0.0.1" else "<this machine's address>"
+    print(f"{APP_NAME} serving {share}")
+    print(f"  http://{reach}:{args.port}/   (bind {bind}"
+          + ("" if bind != "127.0.0.1" else ", add --allow-lan to reach it from other devices") + ")")
+    deadline = (time.monotonic() + args.run_seconds) if args.run_seconds else None
+    try:
+        while deadline is None or time.monotonic() < deadline:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print("stopping…")
+    finally:
+        server.close()
+        thread.join(timeout=5)
+    return 0
+
+
+def run_reset_pins(args) -> int:
+    """Recover from a lost PIN without deleting the database.
+
+    ``ensure_first_run_secrets`` deliberately cannot show a PIN twice — the plaintext is not stored — so
+    a user who lost it has to be issued a new one. That also revokes every session, because a session
+    whose secret the owner cannot remember is a session nobody can account for.
+    """
+    from . import config as settings
+    from .paths import ensure_dirs
+
+    ensure_dirs()
+    issued = settings.reset_pins()
+    for role in ("readonly", "readwrite"):
+        print(f"{role} PIN (shown once, not stored): {issued[f'pin_{role}']}")
+    print("existing phone sessions were revoked; sign in again with the new PIN", file=sys.stderr)
+    return 0
 
 
 def run_smoke(args) -> int:
@@ -199,10 +314,14 @@ def main(argv: list[str] | None = None) -> int:
     logging_setup.setup(logging.DEBUG if args.verbose else logging.INFO, to_console=True)
     if args.doctor or args.json:
         return run_doctor(args)
+    if args.reset_pins:
+        return run_reset_pins(args)
     if args.smoke:
         return run_smoke(args)
     if args.headless:
         return run_headless(args)
+    if args.serve_only:
+        return run_serve_only(args)
     if args.install_firewall:
         return run_firewall(args, install=True)
     if args.uninstall_firewall:

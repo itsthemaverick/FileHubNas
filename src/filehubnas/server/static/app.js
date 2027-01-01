@@ -213,6 +213,8 @@ async function idbDel(key) {
 
 const fingerprint = (file) => `fh:${file.name}:${file.size}:${file.lastModified}`;
 
+const joinPath = (dir, name) => (dir === "/" ? "/" + name : dir + "/" + name);
+
 async function sha256(buffer) {
   const digest = await crypto.subtle.digest("SHA-256", buffer);
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -229,7 +231,13 @@ async function upload(file) {
     state = await api("/api/upload/begin", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: file.name, size: file.size, mtime: file.lastModified / 1000 }),
+      // dest is the final path, and it has to name the folder being looked at: without it every
+      // upload landed at the share root, so "open photos/2026, tap Upload, pick 12 files" filled the
+      // top of the share instead of the folder the user was standing in.
+      body: JSON.stringify({
+        filename: file.name, size: file.size, mtime: file.lastModified / 1000,
+        dest: joinPath(cwd, file.name),
+      }),
     });
     state.done = [];
     await idbPut(fingerprint(file), state);
@@ -250,7 +258,11 @@ async function upload(file) {
 
   card.textContent = file.name + " — verifying…";
   const result = await api(`/upload/${state.upload_id}/assemble`, { method: "POST" });
-  card.textContent = file.name + " — " + (result.verified ? "done" : "uploaded (unverified)");
+  // A same-named file is never replaced; the server renamed this one instead. Say so, or the user
+  // reads "done" as "my upload overwrote that photo" and goes looking for a file that is still there.
+  const savedAs = String(result.path || "").split("/").pop();
+  const renamed = savedAs && savedAs !== file.name ? ` — saved as ${savedAs}` : "";
+  card.textContent = file.name + " — " + (result.verified ? "done" : "uploaded (unverified)") + renamed;
   await idbDel(fingerprint(file));
   load(cwd);
 }

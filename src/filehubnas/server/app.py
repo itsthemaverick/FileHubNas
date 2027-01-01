@@ -66,6 +66,7 @@ class ServerState:
         port: int = DEFAULT_PORT,
         lease: Lease | None = None,
         on_event: Callable[[str, dict[str, Any]], None] | None = None,
+        trusted_host_suffixes: tuple[str, ...] = (),
     ) -> None:
         # TWO jails over one folder. The read path must be handed a read_only Jail, so that "the
         # read-only PIN cannot delete files" is enforced by the filesystem layer and not only by the
@@ -82,6 +83,10 @@ class ServerState:
         self.lease = lease
         self.on_event = on_event
         self.started = time.time()
+        # Only for a deployment where the browser's Host is genuinely not the address we bind — a
+        # reverse proxy or a tunnel. Empty by default, because the Host check *is* the DNS-rebinding
+        # defence and widening it is a security decision, not a configuration detail.
+        self.trusted_host_suffixes = tuple(trusted_host_suffixes)
 
     @property
     def expected_hosts(self) -> set[str]:
@@ -185,6 +190,7 @@ def create_app(state: ServerState):
             host=request.headers.get("Host"),
             expected_hosts=state.expected_hosts,
             port=state.port,
+            trusted_suffixes=state.trusted_host_suffixes,
         )
         return who, (None if ok else deny(403 if who else 401, why))
 
@@ -207,12 +213,17 @@ def create_app(state: ServerState):
 
     @app.before_request
     def _host_guard() -> Response | None:
-        """Reject a Host we are not, before routing — the DNS-rebinding gate."""
-        if request.method in csrf.SAFE_METHODS or request.path.startswith("/static"):
-            if not csrf.host_allowed(request.headers.get("Host", ""), state.expected_hosts, port=state.port):
-                return deny(421, "This request was addressed to a host this server is not.")
-            return None
-        if not csrf.host_allowed(request.headers.get("Host", ""), state.expected_hosts, port=state.port):
+        """Reject a Host we are not, before routing — the DNS-rebinding gate.
+
+        Applied to every request including ``/static``: a stylesheet is a perfectly good thing to
+        deliver to a victim page once the host is wrong, and the check costs nothing.
+        """
+        if not csrf.host_allowed(
+            request.headers.get("Host", ""),
+            state.expected_hosts,
+            port=state.port,
+            trusted_suffixes=state.trusted_host_suffixes,
+        ):
             return deny(421, "This request was addressed to a host this server is not.")
         return None
 
@@ -247,9 +258,27 @@ def create_app(state: ServerState):
 
     @app.post("/api/login")
     def api_login():
-        payload = request.get_json(silent=True) or request.form
-        pin = str(payload.get("pin", ""))
-        device = str(payload.get("device", ""))[:80]
+        # Checked before anything else, so a refused guess cannot spend the real user's allowance.
+        allowed, reason = sec.login_allowed(
+            origin=request.headers.get("Origin"),
+            referer=request.headers.get("Referer"),
+            sec_fetch_site=request.headers.get("Sec-Fetch-Site"),
+            expected_hosts=state.expected_hosts,
+            port=state.port,
+            trusted_suffixes=state.trusted_host_suffixes,
+        )
+        if not allowed:
+            return jsonify({"ok": False, "message": reason}), 403
+        # body(), not get_json(): a body of `[1,2]` is valid JSON, and `.get` on a list is a 500.
+        payload = body()
+        # A non-string PIN is a malformed request, not a wrong guess. Coercing it (`str(123456)`) would
+        # mean a client could spend this IP's allowance with garbage — the same lock-out of the real
+        # user that the origin gate above exists to prevent.
+        pin = payload.get("pin", "")
+        device = payload.get("device", "")
+        if not isinstance(pin, str) or not isinstance(device, str):
+            raise BadPath("pin and device must be strings")
+        device = device[:80]
         who, message, extra = sec.login(
             pin,
             hashes=state.hashes,
