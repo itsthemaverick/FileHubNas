@@ -217,6 +217,30 @@ class TestCsrf:
         assert csrf.origin_allowed("", {"192.168.137.1"}) is True
         assert csrf.host_allowed("", {"192.168.137.1"}) is False
 
+    def test_a_trusted_suffix_matches_only_at_a_dot_boundary(self):
+        """For a reverse proxy or tunnel, where the browser's Host is not the address we bind.
+
+        The boundary is the entire security property: a substring test would let an attacker register
+        ``evil-e2b.app`` and walk past the check while it looked enabled.
+        """
+        allowed = ("8471-abc.e2b.app", "e2b.app", "deep.sub.e2b.app")
+        refused = ("evil-e2b.app", "e2b.app.attacker.com", "attacker.com", "1e2b.app", "")
+        for host in allowed:
+            assert csrf.host_allowed(host, {"192.168.137.1"}, port=443, trusted_suffixes=(".e2b.app",)), host
+        for host in refused:
+            assert not csrf.host_allowed(
+                host, {"192.168.137.1"}, port=443, trusted_suffixes=(".e2b.app",)
+            ), host
+
+    def test_a_trusted_suffix_does_not_disable_the_port_check(self):
+        assert csrf.host_allowed("8471-abc.e2b.app", set(), port=443, trusted_suffixes=(".e2b.app",))
+        assert not csrf.host_allowed("8471-abc.e2b.app:9999", set(), port=443, trusted_suffixes=(".e2b.app",))
+
+    def test_the_default_is_still_exact_membership(self):
+        # No suffixes passed == the pre-existing behaviour, unchanged.
+        assert not csrf.host_allowed("8471-abc.e2b.app", {"192.168.137.1"}, port=8471)
+        assert not csrf.origin_allowed("https://8471-abc.e2b.app", {"192.168.137.1"}, port=443)
+
     @pytest.mark.parametrize(
         "host", ["192.168.137.1", "192.168.137.1:8765", "localhost", "localhost:8765",
                  "[::1]:8765", "127.0.0.1:8765"],

@@ -173,6 +173,7 @@ def mutation_allowed(
     host: str | None,
     expected_hosts: set[str],
     port: int | None = None,
+    trusted_suffixes: tuple[str, ...] = (),
 ) -> tuple[bool, str]:
     """The full gate for a state-changing request. Ordered cheapest and most specific first."""
     if method.upper() in csrf.SAFE_METHODS:
@@ -181,10 +182,12 @@ def mutation_allowed(
         return False, "Sign in first."
     if not supplied_token or not csrf.validate_token(principal.token, supplied_token):
         return False, "This request is missing its security token; reload the page and try again."
-    if not csrf.host_allowed(host or "", expected_hosts, port=port):
+    if not csrf.host_allowed(host or "", expected_hosts, port=port,
+                           trusted_suffixes=trusted_suffixes):
         log.warning("rejected request with unexpected Host=%r from a signed-in session", host)
         return False, "This request was addressed to a host this server is not."
-    if not csrf.origin_allowed(origin or "", expected_hosts, port=port):
+    if not csrf.origin_allowed(origin or "", expected_hosts, port=port,
+                             trusted_suffixes=trusted_suffixes):
         log.warning("rejected cross-origin %s from %s", method, principal.client_ip)
         return False, "This request came from another page; reload and try again."
     return True, ""

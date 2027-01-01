@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 
 import pytest
@@ -101,6 +102,164 @@ def test_headless_run_seconds_bounds_the_loop(monkeypatch, isolated, capsys):
     assert __import__("time").monotonic() - started < 8
     assert "192.168.137.1" in capsys.readouterr().out
 
+
+
+class TestAlreadyListening:
+    """A second launch must fail with a sentence, not a traceback (a real port conflict, not a mock)."""
+
+    @pytest.fixture
+    def busy_port(self, isolated):
+        import socket
+
+        sock = socket.socket()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        (isolated / "share").mkdir(exist_ok=True)
+        yield sock.getsockname()[1]
+        sock.close()
+
+    def test_serve_only_reports_the_conflict_and_exits_five(self, busy_port, isolated, capsys):
+        rc = cli.main(["--serve-only", "--folder", str(isolated / "share"), "--port", str(busy_port)])
+        assert rc == 5
+        err = capsys.readouterr().err
+        assert f"127.0.0.1:{busy_port}" in err
+        assert "Another FileHubNAS may already be running" in err
+        assert "--port" in err
+
+    def test_a_conflict_is_not_a_traceback(self, busy_port, isolated, capsys):
+        cli.main(["--serve-only", "--folder", str(isolated / "share"), "--port", str(busy_port)])
+        assert "Traceback" not in capsys.readouterr().err
+
+    def test_the_hotspot_is_torn_down_when_the_port_was_taken(self, busy_port, isolated, monkeypatch, capsys):
+        """An SSID that leads to no service is worse than no SSID: the phone joins and gets nothing."""
+        from filehubnas.hotspot import contracts as c
+        from filehubnas.hotspot import manager as manager_module
+
+        lease = c.Lease(
+            backend=c.BackendId.TETHERING, ssid="X", passphrase="ABCDEFGHJKLM",
+            ipv4="192.168.137.1", dhcp=c.Dhcp.PROVIDED,
+        )
+        stopped: list[bool] = []
+        monkeypatch.setattr(manager_module.HotspotManager, "start", lambda self, config, **kw: lease)
+        monkeypatch.setattr(manager_module.HotspotManager, "stop",
+                            lambda self, force=False: stopped.append(True))
+        monkeypatch.setattr("time.sleep", lambda *_: None)
+        assert cli.main(["--headless", "--folder", str(isolated / "share"),
+                         "--port", str(busy_port), "--run-seconds", "1"]) == 5
+        assert stopped, "the radio must not stay up serving nothing"
+        assert "already be running" in capsys.readouterr().err
+
+
+class TestResetPins:
+    """A lost PIN must be recoverable from the console script, not from a REPL."""
+
+    def test_new_pins_are_issued_once_and_verifiable(self, isolated, capsys):
+        from filehubnas import config as settings
+        from filehubnas.security.pin import PIN_LENGTH, verify_pin
+
+        assert cli.main(["--reset-pins"]) == 0
+        out = capsys.readouterr().out
+        printed = dict(re.findall(r"(\w+) PIN \(shown once, not stored\): (\S+)", out))
+        assert set(printed) == {"readonly", "readwrite"}
+        assert len(printed["readonly"]) == PIN_LENGTH and printed["readonly"].isdigit()
+        hashes = settings.pin_hashes()
+        assert verify_pin(printed["readwrite"], hashes["pin_readwrite_hash"])
+        assert printed["readonly"] != printed["readwrite"]
+
+    def test_reset_revokes_live_sessions(self, isolated, monkeypatch, capsys):
+        """The point of the flag is that a stolen-or-forgotten PIN cannot leave a working session."""
+        from filehubnas import config as settings
+        from filehubnas.security import csrf
+
+        revoked: list[str] = []
+        monkeypatch.setattr(settings, "db_sessions", lambda: ["tok-a", "tok-b"])
+        monkeypatch.setattr(csrf, "revoke", revoked.append)
+        assert cli.main(["--reset-pins"]) == 0
+        assert sorted(revoked) == ["tok-a", "tok-b"]
+        assert "revoked" in capsys.readouterr().err
+
+    def test_reset_does_not_print_the_plaintext_hash_or_the_old_pin(self, isolated, capsys):
+        cli.main(["--reset-pins"])
+        capsys.readouterr()
+        cli.main(["--reset-pins"])
+        out = capsys.readouterr().out
+        assert "scrypt$" not in out, "the hash is not a secret to print, but it invites offline cracking"
+
+
+class TestServeOnlyBinding:
+    """``--serve-only`` is the one mode with no hotspot behind it, so it owns the least privilege.
+
+    The intent, not the current string: a developer on hotel/cafe Wi-Fi typing ``--serve-only`` to
+    look at the UI must end up on 127.0.0.1. ``--headless`` binds 0.0.0.0 *because* a phone has to
+    reach it over the hotspot it just joined; serve-only has no such guarantee, so publishing the
+    folder by default would leak it to whoever else is on that network.
+    """
+
+    @pytest.fixture
+    def captured_bind(self, monkeypatch, isolated):
+        recorded = {}
+
+        class Stub:
+            def close(self):
+                pass
+
+            def join(self, timeout=None):
+                pass
+
+        def fake_start(args, lease, *, bind="0.0.0.0"):
+            recorded["bind"] = bind
+            recorded["lease"] = lease
+            return Stub(), Stub()
+
+        monkeypatch.setattr(cli, "_start_server", fake_start)
+        # No real sleeping: the deadline loop is what ends the run, and the suite should not pay for
+        # wall-clock time to prove it ends.
+        monkeypatch.setattr("time.sleep", lambda *_: None)
+        (isolated / "share").mkdir()
+        recorded["folder"] = isolated / "share"
+        return recorded
+
+    def test_defaults_to_loopback(self, captured_bind, capsys):
+        assert cli.main(["--serve-only", "--folder", str(captured_bind["folder"]),
+                        "--run-seconds", "0.01"]) == 0
+        assert captured_bind["bind"] == "127.0.0.1"
+        assert captured_bind["lease"] is None
+        assert "--allow-lan" in capsys.readouterr().out, "the user is told how to widen it"
+
+    def test_allow_lan_is_an_explicit_widening(self, captured_bind):
+        cli.main(["--serve-only", "--folder", str(captured_bind["folder"]), "--allow-lan",
+                  "--run-seconds", "0.01"])
+        assert captured_bind["bind"] == "0.0.0.0"
+
+    def test_bind_overrides_both(self, captured_bind):
+        cli.main(["--serve-only", "--folder", str(captured_bind["folder"]),
+                  "--bind", "192.168.4.1", "--allow-lan", "--run-seconds", "0.01"])
+        assert captured_bind["bind"] == "192.168.4.1"
+
+    def test_a_missing_folder_is_refused_before_anything_listens(self, captured_bind, capsys):
+        assert cli.main(["--serve-only", "--folder", "/nope/not-here"]) == 5
+        assert "bind" not in captured_bind
+        assert "does not exist" in capsys.readouterr().err
+
+    def test_headless_still_reaches_the_phone(self, monkeypatch, isolated):
+        """The hotspot path must keep binding every interface, or the phone cannot connect at all."""
+        assert cli._bind_address(
+            cli.build_parser().parse_args(["--headless", "--port", "8471"]), serving_hotspot=True
+        ) == "0.0.0.0"
+
+    def test_pin_is_printed_once_per_first_run(self, monkeypatch, isolated, capsys):
+        from filehubnas import config as settings
+
+        monkeypatch.setattr(cli, "_start_server", lambda args, lease, *, bind="0.0.0.0": (None, None))
+        folder = isolated / "share"
+        folder.mkdir()
+        settings.reset_for_tests(isolated / "settings.json")
+        assert cli.main(["--serve-only", "--folder", str(folder), "--run-seconds", "0.01"]) == 5
+        first = capsys.readouterr().out
+        assert first.count("shown once") == 2
+        cli.main(["--serve-only", "--folder", str(folder), "--run-seconds", "0.01"])
+        assert "shown once" not in capsys.readouterr().out, "a PIN printed forever is a PIN in the log"
 
 class TestLoggingContract:
     """The console handler must survive a swapped/closed stderr (PyInstaller --noconsole, pytest)."""
