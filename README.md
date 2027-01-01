@@ -42,7 +42,7 @@ run `filehubnas --serve-only --folder <path> --allow-lan`, open it on a phone, a
 | Phase | Scope | Automated gate | Live gate (needs the laptop) |
 |---|---|---|---|
 | 1 | Hotspot: 4 backends, runtime IP detection, capability diagnosis, QR | ✅ 228 hotspot tests, ruff clean | ⏳ awaiting `--live` run |
-| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | ✅ 630 tests, ruff clean, 91 live-socket checks | ⏳ awaiting phone run |
+| 2 | Flask/waitress: browse, resumable chunked upload, Range streaming, PIN auth, roles | ✅ 647 tests, ruff clean, 105 live-socket checks | ⏳ awaiting phone run |
 | 3 | PyQt5 GUI, tray, two QR codes, clients, speed, logs | not started | — |
 | 4 | PyInstaller one-folder + Inno Setup 7 installer | not started | — |
 | 5 | Optional SMB share, HTTPS with a local CA | not started | — |
@@ -73,7 +73,7 @@ and no admin rights, so the whole thing runs on Linux and macOS too.
 
 ```bash
 pip install -e .                                          # or: see docs/INSTALL.md
-python scripts/phase2_server_smoke.py                     # 91 checks over a real socket, throwaway folder
+python scripts/phase2_server_smoke.py                     # 105 checks over a real socket, throwaway folder
 filehubnas --serve-only --folder <path>                   # the UI, on http://localhost:8471/
 ```
 
@@ -100,7 +100,7 @@ src/filehubnas/
 ├── config.py  db.py  paths.py  logging_setup.py  appinfo.py  cli.py
 packaging/        PyInstaller spec, build.ps1, Inno Setup 7 script                       [P4]
 scripts/          phase 1 proof of concept and dev tools
-tests/            630 tests + a fake winrt projection + recorded ipconfig/netsh output
+tests/            647 tests + a fake winrt projection + recorded ipconfig/netsh output
 docs/             install guide, per-phase gate records, UI illustrations
 ```
 
@@ -124,7 +124,7 @@ docs/             install guide, per-phase gate records, UI illustrations
 
 ```bash
 pip install -e ".[dev]"
-pytest              # 630 passed, 1 skipped; needs no radio, no admin, no internet
+pytest              # 647 passed, 1 skipped; needs no radio, no admin, no internet
 ruff check src tests scripts
 mypy src            # optional
 python scripts/render_ui_mocks.py --check   # README illustrations still track app.css + templates

@@ -216,6 +216,18 @@ Uploads resume: kill the phone's Wi-Fi mid-transfer, come back, and the same upl
 the parts the server already has. That is the point of Phase 2 and it is covered by the live gate in
 [`docs/PHASE2_RESULTS.md`](PHASE2_RESULTS.md).
 
+Two rules about where uploads go, because both look like a bug when you meet them for the first time:
+
+**A file is never replaced.** If `/photos/IMG_0421.jpg` already exists and you upload another
+`IMG_0421.jpg`, the new one becomes `IMG_0421 (2).jpg` and the queue card says so. Nothing in this app
+overwrites a file you did not delete first; if you want the old copy gone, delete it (it goes to
+`.filehub-trash`, not to nothing) and upload again.
+
+**Files land in the folder you are looking at.** Uploading from inside `photos/2026` puts the file
+there. `/api/upload/begin` takes `dest` as the *complete* path of the new file — including the file
+name — and refuses a `dest` that names a folder, or a folder that does not exist, at the moment the
+upload starts rather than after the last byte has crossed the hotspot.
+
 ---
 
 ## Where your data goes

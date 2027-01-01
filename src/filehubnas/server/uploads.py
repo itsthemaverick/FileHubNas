@@ -33,10 +33,11 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass
+from dataclasses import replace as _replace
 from pathlib import Path
 
 from .. import db
-from .fs import UPLOAD_DIRNAME, BadPath, EscapeAttempt, Jail, NotFound, VirtualPath
+from .fs import UPLOAD_DIRNAME, BadPath, EscapeAttempt, Jail, JailError, NotFound, VirtualPath
 
 log = logging.getLogger("filehubnas.server.uploads")
 
@@ -166,6 +167,9 @@ class UploadStore:
         # "photos/2024/clip.mp4" means the file called clip.mp4, and building the default from the raw
         # string would raise on a traversal that we have just proven is harmless.
         target = dest or VirtualPath("/" + safe_name)
+        # Cheap to check now, expensive to discover later: a destination that is a folder, or whose
+        # parent does not exist, must not survive until assemble.
+        self.jail.check_destination(target)
         self._check_space(size)
         # An untouched row from the same client for the same file is the resume case, not a collision.
         row = db.query_one(
@@ -395,6 +399,29 @@ class UploadStore:
             staging.unlink(missing_ok=True)
             self._fail(upload_id, "destination directory vanished")
             raise NotFound(f"destination directory {target.parent.name!r} no longer exists")
+        if target.exists():
+            # Something is already at that path — most often a same-named photo being re-uploaded from
+            # a phone. Rename the *new* arrival instead of replacing the old file: this is the only
+            # place in the API where a write could destroy user data without being asked to, and the
+            # name may have been taken while the parts were arriving, so it is checked here rather than
+            # at begin. The client is told the final name through "path" and "entry".
+            try:
+                renamed = self.jail.unique_target(state.dest)
+            except JailError:
+                staging.unlink(missing_ok=True)
+                raise
+            if renamed == state.dest:
+                # Still colliding after renumbering means the target is the file we are about to
+                # replace with identical content (a resumed assemble), so let the atomic move stand.
+                log.info("destination %s already holds this upload; re-writing it", state.dest.value)
+            else:
+                state = _replace(state, dest=renamed)
+                with db.transaction() as conn:
+                    conn.execute(
+                        "UPDATE uploads SET dest_virtual=?, updated_at=? WHERE upload_id=?",
+                        (renamed.value, time.time(), upload_id),
+                    )
+                target = self.jail.resolve(renamed, for_write=True)
         os.replace(str(staging), str(target))
         elapsed = max(1e-6, time.monotonic() - started)
         now = time.time()

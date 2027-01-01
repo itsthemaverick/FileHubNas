@@ -258,9 +258,27 @@ def create_app(state: ServerState):
 
     @app.post("/api/login")
     def api_login():
-        payload = request.get_json(silent=True) or request.form
-        pin = str(payload.get("pin", ""))
-        device = str(payload.get("device", ""))[:80]
+        # Checked before anything else, so a refused guess cannot spend the real user's allowance.
+        allowed, reason = sec.login_allowed(
+            origin=request.headers.get("Origin"),
+            referer=request.headers.get("Referer"),
+            sec_fetch_site=request.headers.get("Sec-Fetch-Site"),
+            expected_hosts=state.expected_hosts,
+            port=state.port,
+            trusted_suffixes=state.trusted_host_suffixes,
+        )
+        if not allowed:
+            return jsonify({"ok": False, "message": reason}), 403
+        # body(), not get_json(): a body of `[1,2]` is valid JSON, and `.get` on a list is a 500.
+        payload = body()
+        # A non-string PIN is a malformed request, not a wrong guess. Coercing it (`str(123456)`) would
+        # mean a client could spend this IP's allowance with garbage — the same lock-out of the real
+        # user that the origin gate above exists to prevent.
+        pin = payload.get("pin", "")
+        device = payload.get("device", "")
+        if not isinstance(pin, str) or not isinstance(device, str):
+            raise BadPath("pin and device must be strings")
+        device = device[:80]
         who, message, extra = sec.login(
             pin,
             hashes=state.hashes,

@@ -273,6 +273,93 @@ def main() -> int:
         check("an assembled upload does not shadow a new one",
               json.loads(body)["upload_id"] != upload["upload_id"], body[:120])
 
+        # ---- destination semantics, over a socket rather than a test client
+        #
+        # The phone UI is the client that cares: it uploads into the folder being looked at, and a
+        # same-named file is the normal case (re-picking a photo from the camera roll), not an edge case.
+        status, _, body = http.request("/api/mkdir", data={"path": "/from-smoke"})
+        check("mkdir for the destination folder", status == 200, (status, body[:120]))
+        inner = os.urandom(300_000)
+        status, _, body = http.request(
+            "/api/upload/begin",
+            data={"filename": "holiday.mp4", "size": len(inner),
+                  "sha256": hashlib.sha256(inner).hexdigest(),
+                  "dest": "/from-smoke/holiday.mp4", "chunk_size": 131072},
+        )
+        check("begin accepts a destination inside a subfolder", status == 200, (status, body[:160]))
+        sub = json.loads(body)
+        check("begin echoes the full path", sub.get("path") == "/from-smoke/holiday.mp4", sub.get("path"))
+        sub_parts = [inner[i : i + sub["chunk_size"]] for i in range(0, len(inner), sub["chunk_size"])]
+        for index, part in enumerate(sub_parts):
+            http.request(
+                f"/upload/{sub['upload_id']}/part/{index}", raw=part, method="PUT",
+                headers={"Content-Type": "application/octet-stream",
+                         "X-Content-Sha256": hashlib.sha256(part).hexdigest()},
+            )
+        status, _, body = http.request(f"/upload/{sub['upload_id']}/assemble", data={}, method="POST")
+        landed = json.loads(body) if body[:1] == b"{" else {}
+        check("assemble reports the subfolder path", status == 200
+              and landed.get("path") == "/from-smoke/holiday.mp4", (status, body[:160]))
+        check("the bytes are in the subfolder, not at the share root",
+              (share / "from-smoke" / "holiday.mp4").read_bytes() == inner
+              and not (share / "holiday.mp4").exists())
+
+        # a second upload of the same name must not destroy the first
+        other = os.urandom(120_000)
+        status, _, body = http.request(
+            "/api/upload/begin",
+            data={"filename": "holiday.mp4", "size": len(other),
+                  "sha256": hashlib.sha256(other).hexdigest(),
+                  "dest": "/from-smoke/holiday.mp4", "chunk_size": 131072},
+        )
+        collide = json.loads(body)
+        status, _, body = http.request(
+            f"/upload/{collide['upload_id']}/part/0", raw=other, method="PUT",
+            headers={"Content-Type": "application/octet-stream",
+                     "X-Content-Sha256": hashlib.sha256(other).hexdigest()},
+        )
+        status, _, body = http.request(f"/upload/{collide['upload_id']}/assemble", data={}, method="POST")
+        second = json.loads(body) if body[:1] == b"{" else {}
+        check("a colliding upload is renamed, never replaces",
+              status == 200 and second.get("path") == "/from-smoke/holiday (2).mp4", (status, body[:200]))
+        check("the original file survives byte for byte",
+              (share / "from-smoke" / "holiday.mp4").read_bytes() == inner)
+        check("the renamed file is the new one",
+              (share / "from-smoke" / "holiday (2).mp4").read_bytes() == other)
+
+        # a destination that is a folder is refused before a single part moves
+        status, _, body = http.request(
+            "/api/upload/begin",
+            data={"filename": "x.dat", "size": 10, "dest": "/from-smoke", "chunk_size": 131072},
+        )
+        check("begin refuses a destination that is a folder", status == 400, (status, body[:160]))
+        status, _, body = http.request(
+            "/api/upload/begin",
+            data={"filename": "x.dat", "size": 10, "dest": "/no-such-folder/x.dat", "chunk_size": 131072},
+        )
+        check("begin refuses a destination folder that does not exist", status == 404, (status, body[:160]))
+
+        # ---- the sign-in gate, which has no token to check
+        #
+        # A second Session, deliberately: re-logging in on `http` would mint a new session cookie and
+        # leave the token the rest of the script carries stale, so every check below this one would
+        # fail for a reason that has nothing to do with what is being tested here.
+        probe = Session(args.port)
+        evil = probe.request(
+            "/api/login", data={"pin": PIN_RW, "device": "evil-page"},
+            headers={"Origin": "http://evil.example"},
+        )[0]
+        check("cross-origin sign-in refused", evil == 403, evil)
+        cross_site = probe.request(
+            "/api/login", data={"pin": PIN_RW, "device": "evil-frame"},
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )[0]
+        check("cross-site (Sec-Fetch-Site) sign-in refused", cross_site == 403, cross_site)
+        status, _, body = probe.request("/api/login", data={"pin": PIN_RW, "device": "smoke-probe"})
+        check("the refused attempts did not lock out the same client", status == 200, (status, body[:160]))
+        check("and the signed-in session above still works",
+              http.request("/api/fs?path=/")[0] == 200)
+
         # a corrupted final hash must be refused, not placed
         status, _, body = http.request("/api/upload/begin", data={"filename": "bad.dat", "size": 4096, "sha256": "0" * 64})
         bad = json.loads(body)

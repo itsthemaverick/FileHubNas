@@ -24,17 +24,17 @@ Same convention as Phase 1: `[S]` simulated (runs anywhere, in CI), `[R]` record
 `[L]` live hardware. The tags say **how** something is proven, not whether it is done.
 
 ```
-python3 -m pytest tests/ -q          # 630 passed, 1 skipped
+python3 -m pytest tests/ -q          # 647 passed, 1 skipped
 python3 -m ruff check src tests scripts
-python3 scripts/phase2_server_smoke.py   # 91 checks over a real socket
+python3 scripts/phase2_server_smoke.py   # 105 checks over a real socket
 ```
 
 | Result | Value |
 | --- | --- |
-| Unit/integration suite | 630 passed, 1 skipped, ~30 s — 372 Phase 2 + 259 Phase 1-era (12 are new
-  `--serve-only` / PIN / port-conflict CLI tests, 19 check this document and the README against code) |
+| Unit/integration suite | 647 passed, 1 skipped, ~31 s — 389 Phase 2 + 259 Phase 1-era (12 cover
+  `--serve-only` / PIN / port-conflict, 19 check this document and the README against code) |
 | Lint | ruff clean over `src`, `tests`, `scripts` |
-| Live-socket smoke | 91 checks, 0 failures |
+| Live-socket smoke | 105 checks, 0 failures |
 | `--smoke` | rc 0 |
 | Wheel build | installs and serves; templates + static assets present |
 | `[L]` gate | **pending** — needs the laptop + phone |
@@ -46,7 +46,9 @@ python3 scripts/phase2_server_smoke.py   # 91 checks over a real socket
 Flask's test client runs the app in-process, which means it cannot prove that waitress accepts our
 configuration, that a `Range` response survives a real HTTP stack, or that a multi-part upload works
 over an actual connection. The live script also caught three bugs the test client masked — listed
-below as items 8–10 — so the two tiers are not redundant.
+below as items 8–10 — so the two tiers are not redundant. The socket tier has since caught three more
+that the test client hides: a port already in use (item 22), a sign-in gate that behaved differently
+once cookies were real (item 26), and the destination checks in item 28.
 
 ## Bugs found while building Phase 2
 
@@ -138,7 +140,34 @@ fix, and the test is what keeps it dead.
     shown, and `tests/test_docs_contract.py` now fails if a documented `localhost` URL uses anything
     else, if a doc names a flag the parser does not have, or if the printed first-run output drifts
     from the block in [`INSTALL.md`](INSTALL.md).
-25. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
+26. **`/api/login` checked nothing at all.** It is the one mutating route with no session, so there is
+    no CSRF token to validate — and it was simply exempt. The throttle buckets by client IP, so a page
+    open in the victim's own browser could POST guesses from their address and put *them* into the
+    15-minute cool-down on their own share: lock-out without ever reading a file. It now refuses a
+    cross-origin, cross-site (`Sec-Fetch-Site`) or foreign-`Referer` sign-in **before** `login()` runs,
+    so a refused attempt costs the real user nothing, and it answers the same way whether the PIN was
+    right (no oracle). Clients that send no browser headers — curl, the smoke script, the desktop app —
+    still sign in, or the live gate would break for a policy no browser triggers.
+27. **A same-named upload destroyed the file already there.** `assemble` finished with
+    `os.replace(staging, target)`, which silently replaces: re-picking `IMG_0042.jpg` from a phone — the
+    ordinary case, not an attack — deleted the laptop's copy with nothing in the trash, in an app whose
+    rule everywhere else is that delete means move-to-trash. It is the only silent data-loss path left in
+    the API. Collisions now renumber (`IMG_0042 (2).jpg`), decided at assemble — the only moment the
+    answer is trustworthy, since the name can be taken while parts arrive — and the renamed destination
+    is written back to the upload row so a later resume, or a restart mid-transfer, reports the same
+    path. The row update says `dest_virtual`: the column name, guessed as `dest`, was a `sqlite3.
+    OperationalError` caught only by the new test.
+28. **A bad `dest` was discovered after the whole file had been transferred**, and the phone UI never
+    sent one at all. `begin` accepted `dest: "/docs"` (a folder) and `assemble` died with
+    `[Errno 21] Is a directory` — minutes of hotspot, battery and patience spent to learn the client
+    meant something else; a destination folder that did not exist became a *file* with slashes in the
+    name. `begin` now refuses both before accepting a byte (`check_destination`), and `app.js` sends
+    `dest` for the folder being browsed, which fixes "upload from inside photos/2026 and it lands at the
+    share root, so the folder I am looking at stays empty". Renumbering is announced on the queue card
+    ("saved as …"), because silence reads as a successful overwrite. `/api/move` still takes `dest` as a
+    directory and `/api/upload/begin` takes it as the final path — that inconsistency is documented
+    rather than renamed, because the wire contract for uploads is already in the database.
+29. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
     PIN while the QR code already handed to a guest kept working. PINs are now hashed once at first run
     and never regenerated implicitly; `reset_pins()` is explicit and revokes live sessions.
 

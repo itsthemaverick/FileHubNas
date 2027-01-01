@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import shutil
 import time
 
 import pytest
@@ -489,14 +490,83 @@ class TestJailIntegration:
         store.put_part(state.upload_id, 0, io.BytesIO(b"abcd"))
         assert store.assemble(state.upload_id)["path"] == "/docs/x.bin"
 
-    def test_assemble_does_not_create_a_vanished_directory(self, store, share):
-        """Auto-creating the destination would let a stale client resurrect folders the user deleted."""
-        state = store.begin(filename="x.bin", size=4, dest=VirtualPath("/absent/x.bin"))
+    def test_assemble_does_not_create_a_directory_that_vanished_mid_transfer(self, store, share):
+        """Auto-creating the destination would let a stale client resurrect folders the user deleted.
+
+        The folder has to exist at ``begin`` — that is now refused earlier — and then be removed by
+        the user while the parts are arriving, which is the race this still has to survive.
+        """
+        (share / "gone").mkdir()
+        state = store.begin(filename="x.bin", size=4, dest=VirtualPath("/gone/x.bin"))
         store.put_part(state.upload_id, 0, io.BytesIO(b"abcd"))
+        shutil.rmtree(share / "gone")
         with pytest.raises(NotFound):
             store.assemble(state.upload_id)
-        assert not (share / "absent").exists()
+        assert not (share / "gone").exists()
         assert store.status(state.upload_id).state == "failed"
+
+    def test_begin_refuses_a_folder_that_does_not_exist(self, store, share):
+        """Discovered at ``begin``, not after every part has been transferred."""
+        with pytest.raises(NotFound):
+            store.begin(filename="x.bin", size=4, dest=VirtualPath("/absent/x.bin"))
+        assert not (share / "absent").exists()
+
+    def test_begin_refuses_a_destination_that_is_a_folder(self, store, share):
+        """The exact call a client makes when it assumes ``dest`` is a directory, as /api/move's is.
+
+        Before this it was accepted, transferred, and then died with ``[Errno 21] Is a directory`` at
+        assemble — after the whole file had been moved across the hotspot.
+        """
+        (share / "docs" / "keep.txt").write_text("precious")
+        with pytest.raises(BadPath):
+            store.begin(filename="x.bin", size=4, dest=VirtualPath("/docs"))
+        assert (share / "docs" / "keep.txt").read_text() == "precious"
+        assert not (share / "docs" / "x.bin").exists()
+
+    def test_a_renamed_destination_is_recorded(self, store, share):
+        """Renumbering happens at assemble, so the row the client reads back must name the real file."""
+        (share / "same.txt").write_bytes(b"the file that was already there")
+        blob = b"abcd"
+        state = store.begin(filename="same.txt", size=len(blob), dest=VirtualPath("/same.txt"))
+        store.put_part(state.upload_id, 0, io.BytesIO(blob))
+        result = store.assemble(state.upload_id)
+        assert result["path"] == "/same (2).txt"
+        assert store.status(state.upload_id).dest.value == "/same (2).txt"
+
+    def test_an_upload_never_replaces_a_file_the_user_already_has(self, store, share):
+        """A phone re-picking IMG_0042.jpg is the normal case, not an attack.
+
+        ``os.replace`` onto an existing path destroyed the laptop's copy with nothing left in the
+        trash, which contradicts the rule every other mutating route follows: delete means move to
+        trash, and nothing disappears because someone else happened to use the same name.
+        """
+        original = b"ONLY COPY OF GRANDMAS LETTER"
+        (share / "letter.txt").write_bytes(original)
+        blob = b"new"
+        state = store.begin(
+            filename="letter.txt", size=len(blob),
+            sha256=hashlib.sha256(blob).hexdigest(),
+        )
+        store.put_part(state.upload_id, 0, io.BytesIO(blob))
+        result = store.assemble(state.upload_id)
+        assert (share / "letter.txt").read_bytes() == original, "the existing file was overwritten"
+        assert result["path"] == "/letter (2).txt"
+        assert (share / "letter (2).txt").read_bytes() == blob
+        assert result["verified"] is True
+
+    def test_a_resumed_upload_lands_on_the_name_it_was_granted(self, store, share):
+        """Renumbering must be decided once, or a resume could destroy the file that took the slot."""
+        blob = b"abcdef"
+        first = store.begin(filename="photo.jpg", size=len(blob),
+                            sha256=hashlib.sha256(blob).hexdigest())
+        store.put_part(first.upload_id, 0, io.BytesIO(blob))
+        assert store.assemble(first.upload_id)["path"] == "/photo.jpg"
+        (share / "photo.jpg").write_bytes(b"someone else put this here")
+        again = store.begin(filename="photo.jpg", size=len(blob))
+        store.put_part(again.upload_id, 0, io.BytesIO(blob))
+        result = store.assemble(again.upload_id)
+        assert result["path"] == "/photo (2).jpg"
+        assert (share / "photo.jpg").read_bytes() == b"someone else put this here"
 
     def test_upload_dir_is_hidden_from_listings(self, store, jail):
         state = store.begin(filename="clip.bin", size=10)

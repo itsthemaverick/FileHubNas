@@ -11,6 +11,20 @@ import pytest
 from filehubnas import cli
 
 
+def free_port() -> int:
+    """A port nothing is listening on, for the few tests that must really bind.
+
+    The default 8471 cannot be hardcoded here: a developer following docs/INSTALL.md has the app
+    running on exactly that port, and the test would then fail for the right reason (the app refused
+    to share a listener) with the wrong diagnosis.
+    """
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("FILEHUBNAS_DATA_DIR", str(tmp_path))
@@ -76,7 +90,7 @@ def test_headless_without_a_radio_fails_cleanly(isolated, capsys, monkeypatch):
 
     monkeypatch.setattr(wr, "_import_all", lambda: ({}, ["simulated: no winrt"]))
     wr.set_namespace(None)
-    assert cli.main(["--headless", "--port", "8471", "--run-seconds", "1"]) == 2
+    assert cli.main(["--headless", "--port", str(free_port()), "--run-seconds", "1"]) == 2
     assert "Traceback" not in capsys.readouterr().err
 
 
@@ -98,7 +112,7 @@ def test_headless_run_seconds_bounds_the_loop(monkeypatch, isolated, capsys):
         lambda self: c.Status(state=c.State.RUNNING, backend=c.BackendId.TETHERING, lease=lease),
     )
     started = __import__("time").monotonic()
-    assert cli.main(["--headless", "--run-seconds", "1"]) == 0
+    assert cli.main(["--headless", "--run-seconds", "1", "--port", str(free_port())]) == 0
     assert __import__("time").monotonic() - started < 8
     assert "192.168.137.1" in capsys.readouterr().out
 

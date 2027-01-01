@@ -524,6 +524,36 @@ class Jail:
             raise EscapeAttempt("write handle resolved outside the share")
         return handle
 
+    def check_destination(self, vp: VirtualPath) -> None:
+        """Fail *before* a byte is transferred if ``vp`` cannot become a file here.
+
+        An upload is the one operation whose cost is measured in minutes of someone's battery and
+        hotspot time, so "the destination is a folder" has to be answered at ``begin``. Leaving it to
+        ``assemble`` meant a 4 GB transfer ended in ``[Errno 21] Is a directory`` — every part stored,
+        nothing written, and the client told nothing was wrong until it was too late.
+        """
+        self._assert_writable()
+        self._reject_reserved(vp)
+        if vp.value == "/":
+            raise BadPath("the share root cannot be a destination file")
+        real = self.resolve(vp, for_write=True)
+        if real.is_dir():
+            raise BadPath(f"{vp.value} is a folder; name the file to create inside it")
+        if not real.parent.is_dir():
+            raise NotFound(f"directory {vp.parent.value} does not exist")
+
+    def unique_target(self, vp: VirtualPath) -> VirtualPath:
+        """Guarded public form of :meth:`_unique_target`, for callers outside the jail.
+
+        Uploads need it at ``assemble``: whatever name the client asked for may have been taken while
+        the parts were arriving, and replacing that file with ``os.replace`` would destroy a photo the
+        user never asked to lose. ``move`` and ``copy`` already renumber; an upload that overwrote was
+        the inconsistency, and the only silent data loss left in the API.
+        """
+        self._assert_writable()
+        self._reject_reserved(vp)
+        return self._unique_target(vp)
+
     def _unique_target(self, vp: VirtualPath) -> VirtualPath:
         """Never overwrite silently: ``file.txt`` -> ``file (2).txt`` on a collision."""
         if not self.resolve(vp).exists():
