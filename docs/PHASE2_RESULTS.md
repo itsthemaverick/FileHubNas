@@ -47,8 +47,8 @@ Flask's test client runs the app in-process, which means it cannot prove that wa
 configuration, that a `Range` response survives a real HTTP stack, or that a multi-part upload works
 over an actual connection. The live script also caught three bugs the test client masked — listed
 below as items 8–10 — so the two tiers are not redundant. The socket tier has since caught three more
-that the test client hides: a port already in use (item 22), a sign-in gate that behaved differently
-once cookies were real (item 26), and the destination checks in item 28.
+that the test client hides: a port already in use (item 21), a sign-in gate that behaved differently
+once cookies were real (item 24), and the destination checks in item 26.
 
 ## Bugs found while building Phase 2
 
@@ -119,28 +119,28 @@ fix, and the test is what keeps it dead.
 19. **`_reject_reserved()` ran after the existence/parent checks**, so a probe against
     `/.filehub-upload` reported `NotFound` where it should report refusal — and the refusal was then
     reachable only by accident.
-21. **The browser header lost *Sign out* off-screen at 390 px.** `.bar` was one unwrapped flex line
+20. **The browser header lost *Sign out* off-screen at 390 px.** `.bar` was one unwrapped flex line
     holding the title, the role badge and two buttons; on the phone-sized viewport this app exists for,
     the only control that ends a read-write session was unreachable. Found by rendering the header at
     its real width for the README (`.bar` now wraps, buttons may shrink, and the *badge* is what
     disappears under 25rem). Locked by
     `test_the_header_cannot_lose_a_button_to_a_narrow_viewport`, which fails if `flex-wrap: wrap` goes.
-22. **A second instance printed a raw traceback.** `waitress.create_server()` binds eagerly, so
+21. **A second instance printed a raw traceback.** `waitress.create_server()` binds eagerly, so
     `OSError: [Errno 98] Address already in use` escaped from `_start_server` and the run died with a
     stack trace naming nothing useful — the likely cause being autostart plus a manual launch. It now
     reports the address it could not bind and returns 5, and `--headless` tears the hotspot down
     instead of advertising an SSID that leads to no service (three tests, using a socket that really
     holds the port rather than a mocked `OSError`).
-23. **The README told Linux and macOS users to run `--headless`, which cannot work there.** `--headless`
+22. **The README told Linux and macOS users to run `--headless`, which cannot work there.** `--headless`
     drives the hotspot state machine and exits 2 with no radio, so the documented "try it now" command
     failed on two of three platforms. `--serve-only` exists for that job and defaults to 127.0.0.1,
     because with no hotspot the app has no idea who else can reach the port.
-24. **Docs quoted ports the app never binds** (8765/8791, the test harness's own choices) in steps a
+23. **Docs quoted ports the app never binds** (8765/8791, the test harness's own choices) in steps a
     reader follows with a browser. Corrected to `appinfo.DEFAULT_PORT` = 8471 everywhere a URL is
     shown, and `tests/test_docs_contract.py` now fails if a documented `localhost` URL uses anything
     else, if a doc names a flag the parser does not have, or if the printed first-run output drifts
     from the block in [`INSTALL.md`](INSTALL.md).
-26. **`/api/login` checked nothing at all.** It is the one mutating route with no session, so there is
+24. **`/api/login` checked nothing at all.** It is the one mutating route with no session, so there is
     no CSRF token to validate — and it was simply exempt. The throttle buckets by client IP, so a page
     open in the victim's own browser could POST guesses from their address and put *them* into the
     15-minute cool-down on their own share: lock-out without ever reading a file. It now refuses a
@@ -148,7 +148,7 @@ fix, and the test is what keeps it dead.
     so a refused attempt costs the real user nothing, and it answers the same way whether the PIN was
     right (no oracle). Clients that send no browser headers — curl, the smoke script, the desktop app —
     still sign in, or the live gate would break for a policy no browser triggers.
-27. **A same-named upload destroyed the file already there.** `assemble` finished with
+25. **A same-named upload destroyed the file already there.** `assemble` finished with
     `os.replace(staging, target)`, which silently replaces: re-picking `IMG_0042.jpg` from a phone — the
     ordinary case, not an attack — deleted the laptop's copy with nothing in the trash, in an app whose
     rule everywhere else is that delete means move-to-trash. It is the only silent data-loss path left in
@@ -157,7 +157,7 @@ fix, and the test is what keeps it dead.
     is written back to the upload row so a later resume, or a restart mid-transfer, reports the same
     path. The row update says `dest_virtual`: the column name, guessed as `dest`, was a `sqlite3.
     OperationalError` caught only by the new test.
-28. **A bad `dest` was discovered after the whole file had been transferred**, and the phone UI never
+26. **A bad `dest` was discovered after the whole file had been transferred**, and the phone UI never
     sent one at all. `begin` accepted `dest: "/docs"` (a folder) and `assemble` died with
     `[Errno 21] Is a directory` — minutes of hotspot, battery and patience spent to learn the client
     meant something else; a destination folder that did not exist became a *file* with slashes in the
@@ -167,7 +167,7 @@ fix, and the test is what keeps it dead.
     ("saved as …"), because silence reads as a successful overwrite. `/api/move` still takes `dest` as a
     directory and `/api/upload/begin` takes it as the final path — that inconsistency is documented
     rather than renamed, because the wire contract for uploads is already in the database.
-29. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
+27. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
     PIN while the QR code already handed to a guest kept working. PINs are now hashed once at first run
     and never regenerated implicitly; `reset_pins()` is explicit and revokes live sessions.
 
@@ -247,7 +247,7 @@ container (no Chromium, and the download hosts are unreachable), so nothing here
 screenshot of the UI. `scripts/render_ui_mocks.py` instead reads the palette from the shipped
 `app.css` and the labels from the templates, and each image is captioned as an illustration; the guide
 tells a user how to produce real captures. It is honest because it has to be — those renderings are
-what exposed bug 21.
+what exposed bug 20.
 
 ## What still cannot be verified from here
 
