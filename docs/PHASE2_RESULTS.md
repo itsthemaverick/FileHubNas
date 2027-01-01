@@ -24,19 +24,22 @@ Same convention as Phase 1: `[S]` simulated (runs anywhere, in CI), `[R]` record
 `[L]` live hardware. The tags say **how** something is proven, not whether it is done.
 
 ```
-python3 -m pytest tests/ -q          # 595 passed, 1 skipped
+python3 -m pytest tests/ -q          # 630 passed, 1 skipped
 python3 -m ruff check src tests scripts
 python3 scripts/phase2_server_smoke.py   # 91 checks over a real socket
 ```
 
 | Result | Value |
 | --- | --- |
-| Unit/integration suite | 595 passed, 1 skipped (`live` marker), 29 s — 228 Phase 1 + 368 new |
+| Unit/integration suite | 630 passed, 1 skipped, ~30 s — 372 Phase 2 + 259 Phase 1-era (12 are new
+  `--serve-only` / PIN / port-conflict CLI tests, 19 check this document and the README against code) |
 | Lint | ruff clean over `src`, `tests`, `scripts` |
 | Live-socket smoke | 91 checks, 0 failures |
 | `--smoke` | rc 0 |
 | Wheel build | installs and serves; templates + static assets present |
 | `[L]` gate | **pending** — needs the laptop + phone |
+| Docs contract | `tests/test_docs_contract.py` — commands, flags, ports and the README images are
+  checked against the parser and the printer, not against memory |
 
 ### Why a second tier exists when the suite already passes
 
@@ -114,7 +117,28 @@ fix, and the test is what keeps it dead.
 19. **`_reject_reserved()` ran after the existence/parent checks**, so a probe against
     `/.filehub-upload` reported `NotFound` where it should report refusal — and the refusal was then
     reachable only by accident.
-20. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
+21. **The browser header lost *Sign out* off-screen at 390 px.** `.bar` was one unwrapped flex line
+    holding the title, the role badge and two buttons; on the phone-sized viewport this app exists for,
+    the only control that ends a read-write session was unreachable. Found by rendering the header at
+    its real width for the README (`.bar` now wraps, buttons may shrink, and the *badge* is what
+    disappears under 25rem). Locked by
+    `test_the_header_cannot_lose_a_button_to_a_narrow_viewport`, which fails if `flex-wrap: wrap` goes.
+22. **A second instance printed a raw traceback.** `waitress.create_server()` binds eagerly, so
+    `OSError: [Errno 98] Address already in use` escaped from `_start_server` and the run died with a
+    stack trace naming nothing useful — the likely cause being autostart plus a manual launch. It now
+    reports the address it could not bind and returns 5, and `--headless` tears the hotspot down
+    instead of advertising an SSID that leads to no service (three tests, using a socket that really
+    holds the port rather than a mocked `OSError`).
+23. **The README told Linux and macOS users to run `--headless`, which cannot work there.** `--headless`
+    drives the hotspot state machine and exits 2 with no radio, so the documented "try it now" command
+    failed on two of three platforms. `--serve-only` exists for that job and defaults to 127.0.0.1,
+    because with no hotspot the app has no idea who else can reach the port.
+24. **Docs quoted ports the app never binds** (8765/8791, the test harness's own choices) in steps a
+    reader follows with a browser. Corrected to `appinfo.DEFAULT_PORT` = 8471 everywhere a URL is
+    shown, and `tests/test_docs_contract.py` now fails if a documented `localhost` URL uses anything
+    else, if a doc names a flag the parser does not have, or if the printed first-run output drifts
+    from the block in [`INSTALL.md`](INSTALL.md).
+25. **`ensure_first_run_secrets()` re-issued the PINs on every call.** Every restart changed the user's
     PIN while the QR code already handed to a guest kept working. PINs are now hashed once at first run
     and never regenerated implicitly; `reset_pins()` is explicit and revokes live sessions.
 
@@ -153,14 +177,20 @@ fix, and the test is what keeps it dead.
 The `[S]`/`[R]` tier is green; nothing below is proven until it runs on the hardware.
 
 ```
-pip install -r requirements.txt
-python -m filehubnas.cli --headless --folder C:\Users\<you>\FileHubNAS --run-seconds 600
+pip install ".[windows]"          # see docs/INSTALL.md; the extra is the WinRT projections
+filehubnas --headless --folder C:\Users\<you>\FileHubNAS --run-seconds 600
 ```
+
+Steps 3–9 below can also be run without any radio, on Linux or macOS, with
+`filehubnas --serve-only --folder <path> --allow-lan` and a phone on the same Wi-Fi — which proves the
+auth, jail, upload-resume and `Range` behaviour on real hardware, and proves nothing about the hotspot.
 
 First run prints both PINs once; `settings.json` stores only scrypt hashes. Then, from the phone:
 
 1. Join the hotspot via the QR code (or the printed SSID/passphrase).
-2. Open `http://<detected IPv4>:8765/` — no port forwarding, no DNS, no cloud.
+2. Open `http://<detected IPv4>:8471/` — no port forwarding, no DNS, no cloud. Use `--port`
+   and match it here if you changed it; the app prints the URL with the address it actually
+   detected, so read it from the terminal rather than typing this one.
 3. Sign in with the **read-only** PIN. Confirm you can list and download, and that upload is refused.
 4. Sign in with the **read-write** PIN. Confirm mkdir / upload / rename / move / delete→trash.
 5. Upload a ≥2 GB video. Mid-upload, put the phone to sleep for 30 s, then wake it. **It must resume
@@ -176,12 +206,19 @@ First run prints both PINs once; `settings.json` stores only scrypt hashes. Then
 Then the adversarial pass, which is quick with a browser and a `curl`:
 
 ```
-curl -H "Host: evil.example"      http://<ipv4>:8765/api/fs?path=/     # expect 421
-curl -b "fh_session=<stolen>"      http://<ipv4>:8765/api/fs?path=/     # expect 401 (cookie is HttpOnly, so this is really "after a revoke")
+curl -H "Host: evil.example"      http://<ipv4>:8471/api/fs?path=/     # expect 421
+curl -b "fh_session=<stolen>"      http://<ipv4>:8471/api/fs?path=/     # expect 401 (cookie is HttpOnly, so this is really "after a revoke")
 curl -X POST -H "Origin: http://evil.example" -H "X-FileHub-Token: <token>" \
-     -b "fh_session=<session>"     http://<ipv4>:8765/api/delete        # expect 403
-curl "http://<ipv4>:8765/blob/../../Windows/win.ini"                    # expect 400/403/404, never the file
+     -b "fh_session=<session>"     http://<ipv4>:8471/api/delete        # expect 403
+curl "http://<ipv4>:8471/blob/../../Windows/win.ini"                    # expect 400/403/404, never the file
 ```
+
+**The README images are generated illustrations, not captures.** There is no browser in this
+container (no Chromium, and the download hosts are unreachable), so nothing here can take a real
+screenshot of the UI. `scripts/render_ui_mocks.py` instead reads the palette from the shipped
+`app.css` and the labels from the templates, and each image is captioned as an illustration; the guide
+tells a user how to produce real captures. It is honest because it has to be — those renderings are
+what exposed bug 21.
 
 ## What still cannot be verified from here
 

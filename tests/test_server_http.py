@@ -571,6 +571,24 @@ class TestStaticAssets:
         assert "base.html" in names
         assert names == {"base.html", "login.html", "index.html"}, names
 
+    def test_the_header_cannot_lose_a_button_to_a_narrow_viewport(self, sources):
+        """Upload / Sign out must stay tappable on a 320-400px phone, at any browser zoom.
+
+        They used to sit on one unwrapped flex line with the app title and the role badge, and at
+        390 CSS px Sign out overflowed past the right edge — i.e. on the only class of device this
+        app exists for, the way to end a session (and with it the read-write grant) was off-screen.
+        Found by rendering the header at its real width; asserted on the rule, because the bug is a
+        missing declaration and nothing else.
+        """
+        css = dict(sources)["app.css"]
+        bar = re.search(r"\.bar\s*\{([^}]*)\}", css)
+        assert bar and "flex-wrap: wrap" in bar.group(1), "the header must be allowed to wrap"
+        buttons = re.search(r"\.bar button\s*\{([^}]*)\}", css)
+        assert buttons and "min-width: 0" in buttons.group(1), "flex items cannot shrink below content"
+        # The role badge is what gives way; the buttons are the part that has to remain reachable.
+        hidden = re.search(r"@media \(max-width: [\d.]+rem\)\s*\{[^}]*\.role\s*\{\s*display: none", css)
+        assert hidden, "the badge, not the buttons, should yield the space"
+
     def test_csp_has_no_unsafe_inline_and_needs_none(self):
         # Asserted against the header itself: a template can be clean while the policy still permits
         # an inline script, which is what a reflected-name bug would need to become execution.

@@ -30,8 +30,13 @@ button:disabled { opacity: .45 }
 .bar {
   display: flex; gap: .5rem; align-items: center; padding: .7rem .9rem;
   border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 2;
+  /* The phone this runs on is usually 320-400 CSS px wide and the browser may be zoomed. Without
+     wrap+shrink the Upload and Sign-out buttons overflowed the viewport and Sign out was unreachable
+     -- found by rendering this header at 390 px, which is exactly the width it has to survive. */
+  flex-wrap: wrap;
 }
-.bar strong { margin-right: auto; font-size: 1rem }
+.bar strong { margin-right: auto; font-size: 1rem; min-width: 0; overflow-wrap: anywhere }
+.bar button { flex: 0 1 auto; min-width: 0; padding: .45rem .7rem; margin: 0; white-space: nowrap }
 .role {
   font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; color: var(--dim);
   border: 1px solid var(--line); border-radius: 999px; padding: .15rem .5rem;
@@ -57,4 +62,7 @@ button:disabled { opacity: .45 }
   font-size: .8rem; color: var(--dim); padding: .45rem .6rem; border-radius: .45rem;
   background: linear-gradient(to right, color-mix(in srgb, var(--accent) 22%, transparent) var(--p, 0%), var(--panel) var(--p, 0%));
 }
+/* Under 25rem the role badge is the least useful thing in the header -- /api/me already refuses a
+   write with a sentence that says why -- so it yields space to the buttons instead of wrapping. */
+@media (max-width: 25rem) { .role { display: none } .bar { gap: .35rem } }
 @media (min-width: 40rem) { .listing li { padding: .55rem .5rem } }
